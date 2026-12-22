@@ -955,8 +955,7 @@ mod tests {
         assert!(!absent_kind.is_nearest());
 
         let distant = index().find(
-            FindRequest::new("A query longer than the nearest bound of thirty two characters")
-                .unwrap(),
+            FindRequest::new("A long query that resembles none of the indexed names").unwrap(),
         );
         assert!(distant.candidates().is_empty());
         assert!(!distant.is_nearest());
@@ -1010,7 +1009,7 @@ mod tests {
     }
 
     #[test]
-    fn paged_name_ranking_keeps_all_nearest_candidates_and_checks_cancellation() {
+    fn name_ranking_counts_all_nearest_candidates_and_checks_cancellation() {
         let documents = (0..15)
             .map(|index| {
                 FindDocument::new(
@@ -1022,7 +1021,7 @@ mod tests {
             })
             .collect();
         let index = FindIndex::new(documents);
-        let request = FindRequest::new("Nade").unwrap();
+        let request = FindRequest::new("Nade00").unwrap();
         let found = index
             .find_all_checked(
                 request.clone(),
@@ -1031,7 +1030,7 @@ mod tests {
             )
             .unwrap();
         assert!(found.is_nearest());
-        assert_eq!(found.candidates().len(), 15);
+        assert_eq!(found.candidates().len(), 11);
         assert_eq!(index.find(request.clone()).candidates().len(), 10);
 
         let cancelled = CancellationToken::new();
@@ -1074,5 +1073,95 @@ mod tests {
         let found = index.find(request);
         assert_eq!(found.candidates().len(), 1);
         assert_eq!(found.candidates()[0].at(), "main:Catalog.Item");
+    }
+
+    /// rule: INV.WIRE.SEARCH-CORPUS
+    #[test]
+    fn nearest_names_stay_within_a_third_of_each_name_and_put_objects_first() {
+        let named = |at: &str| {
+            let name = at.rsplit('.').next().unwrap();
+            let facts = vec![FindFact::new(FindFactKind::Name, name)];
+            FindDocument::new(at, "Catalog", name, facts)
+        };
+        let index = FindIndex::new(
+            [
+                "main:Catalog.Goods",
+                "main:Catalog.Goods.Attribute.Items",
+                "main:Catalog.Goods.Attribute.Prices",
+                "main:Catalog.Items",
+                "main:Catalog.Items.Form.ListForm",
+                "main:Catalog.Kit",
+                "main:Catalog.Price",
+                "main:Catalog.Prices.Form.ListForm",
+                "main:Catalog.Отчет.Form.Main",
+                "main:Document.Items",
+                "main:Report.ReconciliationOfMutualSettlements",
+            ]
+            .map(named)
+            .into(),
+        );
+        const CASES: [(&str, &[&str]); 17] = [
+            // Two swapped letters are one edit, the whole budget of five.
+            (
+                "Itmes",
+                &[
+                    "main:Catalog.Items",
+                    "main:Document.Items",
+                    "main:Catalog.Goods.Attribute.Items",
+                ],
+            ),
+            // A closer part still goes before a more distant object.
+            (
+                "Pricess",
+                &["main:Catalog.Goods.Attribute.Prices", "main:Catalog.Price"],
+            ),
+            // Two edits: too many for the five typed letters.
+            ("Prixs", &[]),
+            ("Itxxs", &[]),
+            // One edit is allowed however short the name is.
+            ("Kt", &["main:Catalog.Kit"]),
+            ("qqqqq", &[]),
+            ("main:Catalog.Itmes", &["main:Catalog.Items"]),
+            ("Catalog.Itmes.", &["main:Catalog.Items"]),
+            ("справочник.Items", &["main:Catalog.Items"]),
+            ("mian:Catalog.Itmes", &["main:Catalog.Items"]),
+            ("ext:Catalog.Items", &[]),
+            // An object may be named like a kind.
+            (
+                "Справочник.Отчет.Форма.Mian",
+                &["main:Catalog.Отчет.Form.Main"],
+            ),
+            ("Документ.Itmes", &["main:Document.Items"]),
+            (
+                "main:Itmes",
+                &[
+                    "main:Catalog.Items",
+                    "main:Document.Items",
+                    "main:Catalog.Goods.Attribute.Items",
+                ],
+            ),
+            ("Items.Form.ListFrom", &["main:Catalog.Items.Form.ListForm"]),
+            (
+                "main:Catalog.Itmes.Form.ListForm",
+                &["main:Catalog.Items.Form.ListForm"],
+            ),
+            (
+                "ReconcilationOfMutualSettlments",
+                &["main:Report.ReconciliationOfMutualSettlements"],
+            ),
+        ];
+        for (query, expected) in CASES {
+            let found = index.find(FindRequest::new(query).unwrap());
+            assert_eq!(
+                found
+                    .candidates()
+                    .iter()
+                    .map(|found| found.at())
+                    .collect::<Vec<_>>(),
+                expected,
+                "{query}"
+            );
+            assert_eq!(found.is_nearest(), !expected.is_empty(), "{query}");
+        }
     }
 }
