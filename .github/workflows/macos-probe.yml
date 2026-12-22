@@ -1,0 +1,27 @@
+name: macOS probe
+on:
+  push:
+    branches: [ci/macos-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Without the fix
+        run: |
+          git checkout -q b207c5f8259e8899c194ab16917a8c981d85e40d
+          if cargo test --locked -p unica-adapter-bsl-analyzer --lib replacing_external_root; then echo "PROBE without: passed"; else echo "PROBE without: failed"; fi
+      - name: With the fix
+        run: |
+          git checkout -q cf73fb9542213dd7025e21f0c120ab5ae54f8dc9
+          cargo test --locked -p unica-adapter-bsl-analyzer --lib replacing_external_root && echo "PROBE with: passed"
