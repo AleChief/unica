@@ -704,10 +704,30 @@ mod tests {
         );
         declare_method_branches(&mut form);
         assert_eq!(form["branches"].as_array().unwrap().len(), 2);
-        // Модуль общей формы и набора записей граф пока не покрывает.
+        for supported in [
+            "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью",
+            "main:Constant.Курс.Module.ValueManager.Method.ПередЗаписью",
+            "main:Sequence.Партии.Module.RecordSet.Method.ПередЗаписью",
+            "main:Module.Session.Method.УстановкаПараметровСеанса",
+        ] {
+            let mut node = Map::new();
+            node.insert("kind".to_string(), json!("Method"));
+            node.insert("at".to_string(), json!(supported));
+            declare_method_branches(&mut node);
+            assert_eq!(
+                node.get("branches"),
+                Some(&json!([
+                    {"at": format!("{supported}.Caller")},
+                    {"at": format!("{supported}.Callee")}
+                ])),
+                "{supported}"
+            );
+        }
+        // Модуль общей формы, приложения и перерасчёта граф пока не покрывает.
         for unsupported in [
             "main:CommonForm.Форма.Module.Form.Method.ПриОткрытии",
-            "main:InformationRegister.Курсы.Module.RecordSet.Method.ПередЗаписью",
+            "main:Module.ManagedApplication.Method.ПриНачалеРаботыСистемы",
+            "main:CalculationRegister.Начисления.Recalculation.База.Module.RecordSet.Method.ПередЗаписью",
         ] {
             let mut node = Map::new();
             node.insert("kind".to_string(), json!("Method"));
@@ -849,6 +869,21 @@ mod tests {
             placed_for_module_file("Catalogs/Валюты/Ext/ObjectModule.bsl"),
             None
         );
+        assert_eq!(
+            module_file_for_placed("Sequence", "Sequences/Партии.xml").as_deref(),
+            Some("Sequences/Партии/Ext/RecordSetModule.bsl")
+        );
+        assert_eq!(
+            placed_for_module_file("Sequences/Партии/Ext/RecordSetModule.bsl"),
+            Some(("Sequences/Партии.xml".to_string(), "RecordSet"))
+        );
+        for foreign in [
+            "InformationRegisters/Курсы/Ext/RecordSetModule.bsl",
+            "ext/Sequences/Партии/Ext/RecordSetModule.bsl",
+            "Sequences/Ext/RecordSetModule.bsl",
+        ] {
+            assert_eq!(placed_for_module_file(foreign), None, "{foreign}");
+        }
     }
 
     /// Страница отвечает за своё направление: файловый сосед у вызываемых не
