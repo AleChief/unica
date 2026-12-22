@@ -190,6 +190,32 @@ EndProcedure
     }
 
     #[test]
+    fn callback_description_names_the_same_type() {
+        let source = r#"Procedure Start(Name)
+// New CallbackDescription("Comment", ThisObject)
+    Text = "New CallbackDescription(""Text"", ThisObject)";
+    First = New CallbackDescription("Done", ThisObject);
+    Second = New NotifyDescription("Done", ThisObject);
+    Third = Новый ОписаниеОповещения("Done", ThisObject);
+    Fourth = New CALLBACKDESCRIPTION(Name, Receiver());
+EndProcedure
+"#;
+        let sites = crate::parse(source).notification_descriptions();
+        assert_eq!(
+            sites
+                .iter()
+                .map(|site| (site.handler.as_deref(), site.receiver.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![
+                (Some("Done"), Some("ThisObject")),
+                (Some("Done"), Some("ThisObject")),
+                (Some("Done"), Some("ThisObject")),
+                (None, None),
+            ]
+        );
+    }
+
+    #[test]
     fn notification_receivers_respect_the_modules_and_methods_own_names() {
         let source = r#"Var ModuleVariable;
 Procedure Start(Parameter)
