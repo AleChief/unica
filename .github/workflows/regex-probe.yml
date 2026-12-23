@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
-      - run: git checkout ab8385f8ead2ef87ca806dc3a872a549462f58db -- crates
+      - run: git checkout dd4ea7b1bf572826147b69fa747ffec0dbe1e83f -- crates
       - if: matrix.side == 'before'
         run: |
           sed -i 's/candidates: required_text_candidates(query, ignore_case).filter(within_git),/candidates: None,/; s/\.filter(within_git)//' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
