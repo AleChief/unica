@@ -875,7 +875,7 @@ impl CanonicalV13ReadService {
             };
             Box::new(error_result(Some(method_at.to_string()), code, message))
         })?;
-        Ok((summary, directory))
+        Ok(summary)
     }
 
     pub(super) fn resolve_borrowed_parent(
@@ -1133,8 +1133,9 @@ fn declared_source_root_view(
 }
 
 /// Сбой, который говорит только об одном файле соседа: его описание
-/// повреждено, не читается или неоднозначно. Адреса у соседа нет, а ответ
-/// ветви остаётся верным. Отмена, срок и смена исходников сюда не входят.
+/// повреждено, не читается, неоднозначно или заменено во время чтения. Адреса
+/// у соседа нет, а ответ ветви остаётся верным: сосед назван в `limits`.
+/// Отмена, срок и `ConcurrentChange` остаются отказом ветви.
 fn leaves_a_peer_unaddressed(error: &FindBuildError) -> bool {
     error.detail() == Some(RefusalDetail::SourceUnreadable)
         || matches!(
