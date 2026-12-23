@@ -3,8 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT))
 from tests.ci import test_acceptance_scenarios as t
 from tests.ci.acceptance_profiles import stage_analyzer, isolated_environment, completed_delivery_call
-from scripts.ci.prepared_binary import ensure_binary
-t.BINARY = Path(ensure_binary(ROOT) or t.BINARY)
+t.BINARY = ROOT / "target/debug/unica"
 work = Path(sys.argv[1]); ws = work / "ws"; state = work / "state"; state.mkdir(parents=True)
 NS = 'xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20"'
 def put(p, s): p.parent.mkdir(parents=True, exist_ok=True); p.write_text(s, encoding="utf-8")

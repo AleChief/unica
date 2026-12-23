@@ -3,8 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT))
 from tests.ci import test_acceptance_scenarios as t
 from tests.ci.acceptance_profiles import stage_analyzer, isolated_environment, completed_delivery_call
-from scripts.ci.prepared_binary import ensure_binary
-t.BINARY = Path(ensure_binary(ROOT) or t.BINARY)
+t.BINARY = ROOT / "target/debug/unica"
 work = Path(sys.argv[1]); ws = work / "ws"; state = work / "state"; state.mkdir(parents=True)
 NS = 'xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core" xmlns:xr="http://v8.1c.ru/8.3/xcf/readable" xmlns:cfg="http://v8.1c.ru/8.1/data/enterprise/current-config" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="2.20"'
 def put(p, s): p.parent.mkdir(parents=True, exist_ok=True); p.write_text(s, encoding="utf-8")
@@ -32,7 +31,7 @@ put(cf / "Catalogs/Goods/Forms/ItemForm/Ext/Form/Module.bsl", "&AtServer\nProced
 for k, n in fill:
     obj(cf / f"{KINDS[k]}/{n}.xml", k, f"<Name>{n}</Name><Synonym><v8:item><v8:lang>en</v8:lang><v8:content>Synonym of the filler object number {n} with a readable title for people</v8:content></v8:item></Synonym>")
 plugin = stage_analyzer(work / "plugin")
-server = t.DeliveredAcceptanceServer(ws, state, "2025-11-25", isolated_environment(plugin, state))
+server = t.DeliveredAcceptanceServer(ws, state, "2025-11-25", {**isolated_environment(plugin, state), "BSL_MCP_IDLE_TTL_SECS": "900", "BSL_MCP_ORPHAN_GRACE_SECS": "900"})
 def ask(tool, args):
     for _ in range(40):
         r = t.tool_result(completed_delivery_call(server, tool, args, "probe")) or {}
@@ -40,10 +39,18 @@ def ask(tool, args):
         time.sleep(2)
     print("PROBE", "deps" if deps else "plain", json.dumps(args, ensure_ascii=False), "=>", json.dumps({k: r.get(k) for k in ("ok", "data", "page", "diagnostics", "warnings") if r.get(k) not in (None, [])}, ensure_ascii=False)[:1900], flush=True)
 
+def finish(tool, args):
+    end = time.monotonic() + 600
+    while time.monotonic() < end:
+        r = t.tool_result(server.call(tool, args, "probe", timeout=600)) or {}
+        task = (r.get("data") or {}).get("task")
+        if not task or not r.get("ok"): return r
+        tool, args = "unica.task.result", {"taskId": task["taskId"], "waitMs": 7000}
+    return {"summary": "probe gave up after 600 s"}
 def ask(at):
-    for _ in range(60):
+    for _ in range(200):
         start = time.monotonic()
-        r = t.tool_result(completed_delivery_call(server, "unica.view", {"at": at}, "probe")) or {}
+        r = finish("unica.view", {"at": at})
         spent = time.monotonic() - start
         if ((r.get("data") or {}).get("props") or {}).get("callGraph") != "indexing": break
         time.sleep(2)
