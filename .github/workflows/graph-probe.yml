@@ -1,0 +1,20 @@
+name: Graph probe
+on:
+  push:
+    branches: [ci/graph-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: cargo build --quiet --locked -p unica-product --bin unica
+      - run: |
+          set +e
+          PY=$(ls -d /opt/hostedtoolcache/Python/3.12.*/x64/bin/python | tail -1)
+          $PY probe/run.py "$RUNNER_TEMP/a"; echo "PROBE exit plain $?"
+          $PY probe/run.py "$RUNNER_TEMP/b" deps; echo "PROBE exit deps $?"
