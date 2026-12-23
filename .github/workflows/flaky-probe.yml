@@ -1,0 +1,40 @@
+name: Flaky probe
+on:
+  push:
+    branches: [ci/flaky-probe]
+permissions:
+  contents: read
+jobs:
+  redirect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - run: |
+          T=medium_tests::a_redirect_is_followed_with_the_same_headers_and_a_relative_location
+          try() { # label, count
+            cargo test --locked -q -p unica-network --lib --no-run
+            BIN=$(ls -t target/debug/deps/unica_network-* | grep -v '\.d$' | head -1)
+            bad=0; for i in $(seq $2); do $BIN --exact $T > out.txt 2>&1 || { bad=$((bad+1)); cp out.txt bad.txt; }; done
+            grep -c 'test result: ok. 1 passed' out.txt || true
+            echo "PROBE $1: failed $bad of $2"; [ -f bad.txt ] && grep -m2 -E 'panicked|redirect followed' bad.txt; rm -f bad.txt; }
+          slow() { python3 - <<'P'
+          p='crates/unica-network/src/lib.rs'; s=open(p,encoding='utf-8').read()
+          a='let _ = stream.write_all(answer.as_bytes());'; assert s.count(a)==1
+          open(p,'w',encoding='utf-8').write(s.replace(a,a+' std::thread::sleep(std::time::Duration::from_millis(20));'))
+          P
+          }
+          git checkout -q b207c5f8259e8899c194ab16917a8c981d85e40d; try "without the fix" 2000; slow; try "without the fix, close delayed" 30; git checkout -q -- .
+          git checkout -q c753d1aa7fb578cc71f3bf128fb019174328273a; try "with the fix" 2000; slow; try "with the fix, close delayed" 30
+  temp-tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 0, persist-credentials: false }
+      - run: |
+          python3 --version; git checkout -q a4e5ca15226326f3ec2990782d1832330854af3d
+          python3 -m unittest tests.ci.test_temp_tree && echo "PROBE temp with: passed"
+          git checkout -q 2fe074ff2ea86852dd3504ae49f2ca8e78e18b5d -- scripts/ci/temp_tree.py; python3 -m unittest tests.ci.test_temp_tree 2>&1 | grep -E '^(FAIL|ERROR|Ran|OK)' | sed 's/^/PROBE temp first commit: /'
+          git checkout -q b207c5f8259e8899c194ab16917a8c981d85e40d -- scripts/ci/temp_tree.py; python3 -m unittest tests.ci.test_temp_tree 2>&1 | grep -E '^(FAIL|ERROR|Ran|OK)' | sed 's/^/PROBE temp base: /'
