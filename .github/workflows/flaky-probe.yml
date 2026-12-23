@@ -8,25 +8,32 @@ jobs:
   redirect:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: "without the fix", sha: b207c5f8259e8899c194ab16917a8c981d85e40d }
+          - { label: "with the fix", sha: e720d2f58c147fd1bbfa05aa0b19abbb703c6c04 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
-      - run: |
+      - env: { LABEL: "${{ matrix.label }}", SHA: "${{ matrix.sha }}" }
+        run: |
+          set +e
           T=medium_tests::a_redirect_is_followed_with_the_same_headers_and_a_relative_location
-          try() { # label, count
-            cargo test --locked -q -p unica-network --lib --no-run
-            BIN=$(ls -t target/debug/deps/unica_network-* | grep -v '\.d$' | head -1)
-            bad=0; for i in $(seq $2); do $BIN --exact $T > out.txt 2>&1 || { bad=$((bad+1)); cp out.txt bad.txt; }; done
-            grep -c 'test result: ok. 1 passed' out.txt || true
-            echo "PROBE $1: failed $bad of $2"; [ -f bad.txt ] && grep -m2 -E 'panicked|redirect followed' bad.txt; rm -f bad.txt; }
-          slow() { python3 - <<'P'
+          try() {
+            cargo test --locked -p unica-network --lib --no-run 2>&1 | tee build.txt | tail -3
+            BIN=$(sed -n 's/.*Executable .*(\(.*\))$/\1/p' build.txt | head -1); test -x "$BIN" || { echo "PROBE no binary: $BIN"; exit 1; }
+            bad=0; ok=0; rm -f bad.txt
+            for i in $(seq $2); do if "$BIN" --exact $T > out.txt 2>&1; then grep -q 'ok. 1 passed' out.txt && ok=$((ok+1)); else bad=$((bad+1)); cp out.txt bad.txt; fi; done
+            echo "PROBE $LABEL, $1: passed $ok, failed $bad of $2"; [ -f bad.txt ] && grep -m2 -E 'panicked|redirect followed' bad.txt; }
+          git checkout -q $SHA; try "as is" 3000
+          python3 - <<'P'
           p='crates/unica-network/src/lib.rs'; s=open(p,encoding='utf-8').read()
           a='let _ = stream.write_all(answer.as_bytes());'; assert s.count(a)==1
           open(p,'w',encoding='utf-8').write(s.replace(a,a+' std::thread::sleep(std::time::Duration::from_millis(20));'))
           P
-          }
-          git checkout -q b207c5f8259e8899c194ab16917a8c981d85e40d; try "without the fix" 2000; slow; try "without the fix, close delayed" 30; git checkout -q -- .
-          git checkout -q c753d1aa7fb578cc71f3bf128fb019174328273a; try "with the fix" 2000; slow; try "with the fix, close delayed" 30
+          try "close delayed 20 ms" 50; exit 0
   temp-tree:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -34,7 +41,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 0, persist-credentials: false }
       - run: |
-          python3 --version; git checkout -q a4e5ca15226326f3ec2990782d1832330854af3d
-          python3 -m unittest tests.ci.test_temp_tree && echo "PROBE temp with: passed"
-          git checkout -q 2fe074ff2ea86852dd3504ae49f2ca8e78e18b5d -- scripts/ci/temp_tree.py; python3 -m unittest tests.ci.test_temp_tree 2>&1 | grep -E '^(FAIL|ERROR|Ran|OK)' | sed 's/^/PROBE temp first commit: /'
-          git checkout -q b207c5f8259e8899c194ab16917a8c981d85e40d -- scripts/ci/temp_tree.py; python3 -m unittest tests.ci.test_temp_tree 2>&1 | grep -E '^(FAIL|ERROR|Ran|OK)' | sed 's/^/PROBE temp base: /'
+          set +e
+          PY=$(ls -d /opt/hostedtoolcache/Python/3.12.*/x64/bin/python | tail -1); $PY --version | sed 's/^/PROBE /'; git checkout -q a4e5ca15226326f3ec2990782d1832330854af3d
+          for c in a4e5ca15226326f3ec2990782d1832330854af3d 2fe074ff2 b207c5f8259e8899c194ab16917a8c981d85e40d; do git checkout -q $c -- scripts/ci/temp_tree.py; $PY -m unittest tests.ci.test_temp_tree 2>&1 | grep -E '^(FAIL|ERROR|Ran|OK)' | cut -c1-110 | sed "s/^/PROBE temp ${c:0:9}: /"; done
