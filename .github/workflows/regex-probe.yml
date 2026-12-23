@@ -16,9 +16,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
-      - run: git checkout 7f73c347067c1030032ff3eee492ae2a4edbe26a -- crates
+      - run: git checkout cc8c5ef51eec43c63a6747340bf506bc6db7a7cf -- crates
       - if: matrix.side == 'before'
         run: |
-          sed -i 's/candidates: required_text_candidates(query, ignore_case),/candidates: None,/; s/CandidateEnd::Unavailable(_) => {/CandidateEnd::Unavailable(message) if !message.is_empty() => return Err(TextSearchError::Engine(message)),\n        CandidateEnd::Unavailable(_) => {/' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
-          grep -c 'candidates: None,' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
+          sed -i 's/candidates: required_text_candidates(query, ignore_case).filter(within_git),/candidates: None,/; s/\.filter(within_git)//' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
+          ! grep -n 'filter(within_git)' crates/unica-daemon/src/infrastructure/daemon/text_search.rs; grep -c 'candidates: None,' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
       - run: cargo test --quiet --locked -p unica-daemon --lib -- required_text_tests literal_ overlong_candidate query_too_long 2>&1 | tail -40; exit ${PIPESTATUS[0]}
