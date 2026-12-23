@@ -472,6 +472,8 @@ mod medium_tests {
 
     /// HTTP-стенд: `/start` уводит относительным редиректом на `/final`,
     /// `/final` отвечает телом. Запоминает строку запроса и `Range`.
+    /// Соединение закрывает после каждого ответа и говорит об этом: иначе клиент
+    /// мог бы отправить следующий запрос в закрываемое.
     fn redirecting_stand() -> (String, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let base = format!("http://{}", listener.local_addr().expect("address"));
@@ -499,9 +501,9 @@ mod medium_tests {
                 let answer = if request_line.starts_with("GET /start ")
                     || request_line.starts_with("POST /start ")
                 {
-                    "HTTP/1.1 302 Found\r\nLocation: final\r\nContent-Length: 0\r\n\r\n"
+                    "HTTP/1.1 302 Found\r\nLocation: final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 } else {
-                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ndone"
+                    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndone"
                 };
                 log.lock().expect("log").push((request_line, range));
                 let _ = stream.write_all(answer.as_bytes());
