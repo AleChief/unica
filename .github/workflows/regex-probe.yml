@@ -16,9 +16,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
-      - run: git checkout cc8c5ef51eec43c63a6747340bf506bc6db7a7cf -- crates
+      - run: git checkout ab8385f8ead2ef87ca806dc3a872a549462f58db -- crates
       - if: matrix.side == 'before'
         run: |
           sed -i 's/candidates: required_text_candidates(query, ignore_case).filter(within_git),/candidates: None,/; s/\.filter(within_git)//' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
           ! grep -n 'filter(within_git)' crates/unica-daemon/src/infrastructure/daemon/text_search.rs; grep -c 'candidates: None,' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
-      - run: cargo test --quiet --locked -p unica-daemon --lib -- required_text_tests literal_ overlong_candidate query_too_long 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+      - if: matrix.side == 'before'
+        run: |
+          sed -i 's/StreamFraming::Records { .. } | StreamFraming::ObservedLines { .. }$/StreamFraming::Records { .. }/' crates/unica-process/src/platform/process.rs
+          git diff --stat; git diff HEAD --stat -- crates/unica-process | cat
+      - run: cargo test --quiet --locked -p unica-process -- observed_lines controlled_ line_ stream 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+      - if: matrix.side == 'after'
+        run: cargo test --quiet --locked -p unica-daemon --lib -- required_text_tests literal_ overlong_candidate query_too_long 2>&1 | tail -40; exit ${PIPESTATUS[0]}
