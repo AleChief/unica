@@ -13071,6 +13071,215 @@ fn method_view_names_call_graph_branches_without_asking_the_analyzer() {
         "each branch read asks both directions"
     );
 }
+
+/// Сосед из модуля формы или команды получает адрес по своим файлам: каталог
+/// раскладки всего набора ветвь не строит, поэтому предел каталога и чужое
+/// повреждённое описание её ответа не отменяют. Сосед, которого раскладка не
+/// размещает, посчитан в `limits`.
+/// rule: INV.SOURCE.CALL-GRAPH-STATE-IS-NAMED
+#[test]
+fn call_graph_places_form_and_command_peers_without_the_layout_directory() {
+    use unica_code_intelligence::model::{
+        CallEdgeProvenance, CallGraphDirection, CallGraphEdge, CallGraphResult, CallGraphState,
+        CodeIntelligenceContext, CodeIntelligenceProvider, CodeIntelligenceReadData,
+        CodeIntelligenceReadRequest, ProviderCapability, ProviderIdentity, ProviderReadOutcome,
+        ProviderRole, ProviderSearchSection, SearchRequest,
+    };
+
+    const ON_OPEN: &str = "method/file/Catalogs/Items/Forms/Main/Ext/Form/Module.bsl::OnOpen";
+    const ON_CLOSE: &str = "method/file/Catalogs/Items/Forms/Main/Ext/Form/Module.bsl::OnClose";
+    const REFRESH: &str =
+        "method/file/Catalogs/Items/Commands/Refresh/Ext/CommandModule.bsl::CommandProcessing";
+
+    struct FileNamedCallGraph;
+    impl CodeIntelligenceProvider for FileNamedCallGraph {
+        fn identity(&self) -> ProviderIdentity {
+            ProviderIdentity::new(ProviderRole::Symbol, "file-named-call-graph")
+        }
+        fn capabilities(&self) -> &[ProviderCapability] {
+            &[ProviderCapability::CallGraph]
+        }
+        fn search(
+            &self,
+            _request: &SearchRequest,
+            _context: &CodeIntelligenceContext,
+            _deadline: ProviderDeadline,
+            _cancellation: &CancellationToken,
+        ) -> ProviderSearchSection {
+            unreachable!("the call graph test never searches")
+        }
+        fn read(
+            &self,
+            request: &CodeIntelligenceReadRequest,
+            _context: &CodeIntelligenceContext,
+            _deadline: ProviderDeadline,
+            _cancellation: &CancellationToken,
+        ) -> Result<ProviderReadOutcome, String> {
+            let CodeIntelligenceReadRequest::CallGraph { id, direction, .. } = request else {
+                return Err("only the call graph is read".to_string());
+            };
+            let peers: &[&str] = match (id.as_str(), direction) {
+                ("method/common/Handlers/Run", CallGraphDirection::Callers) => {
+                    &["method/common/Handlers/Next", ON_OPEN, ON_CLOSE, REFRESH]
+                }
+                ("method/common/Handlers/Next", CallGraphDirection::Callers) => &[
+                    ON_OPEN,
+                    "method/file/Catalogs/Broken/Forms/Main/Ext/Form/Module.bsl::OnOpen",
+                    "method/file/Catalogs/Gone/Forms/Main/Ext/Form/Module.bsl::OnOpen",
+                ],
+                ("method/common/Handlers/Run" | "method/common/Handlers/Next", _) => &[],
+                (ON_OPEN | REFRESH, CallGraphDirection::Callees) => &["method/common/Handlers/Run"],
+                (ON_OPEN | REFRESH, CallGraphDirection::Callers) => &[],
+                (other, _) => return Err(format!("unexpected method `{other}`")),
+            };
+            Ok(ProviderReadOutcome {
+                provider: self.identity(),
+                ok: true,
+                summary: "call graph".to_string(),
+                warnings: Vec::new(),
+                errors: Vec::new(),
+                artifacts: Vec::new(),
+                stdout: None,
+                stderr: None,
+                data: Some(CodeIntelligenceReadData::CallGraph(CallGraphResult {
+                    state: CallGraphState::Ready,
+                    total: Some(peers.len() as u64),
+                    edges: peers
+                        .iter()
+                        .map(|id| CallGraphEdge {
+                            id: id.to_string(),
+                            provenance: CallEdgeProvenance::Resolved,
+                        })
+                        .collect(),
+                    revision: Some(7),
+                    stale: Some(false),
+                    complete: true,
+                })),
+            })
+        }
+    }
+
+    let workspace = scheduled_handler_workspace(
+        "CONFIGURATION",
+        "Procedure Run() Export\nEndProcedure\n\nProcedure Next() Export\nEndProcedure\n",
+    );
+    let source = workspace.path().join("src");
+    let write = |path: &str, text: &str| {
+        let file = source.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let descriptor = |body: &str| {
+        format!(
+            r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20">{body}</MetaDataObject>"#
+        )
+    };
+    let form = descriptor(
+        r#"<Form uuid="37940000-0000-4000-8000-000000000001"><Properties><Name>Main</Name><FormType>Managed</FormType></Properties></Form>"#,
+    );
+    write(
+        "Catalogs/Items.xml",
+        &descriptor(
+            r#"<Catalog uuid="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"><Properties><Name>Items</Name></Properties><ChildObjects><Form>Main</Form><Command uuid="37940000-0000-4000-8000-000000000002"><Properties><Name>Refresh</Name></Properties></Command></ChildObjects></Catalog>"#,
+        ),
+    );
+    write("Catalogs/Items/Forms/Main.xml", &form);
+    write(
+        "Catalogs/Items/Forms/Main/Ext/Form.xml",
+        r#"<Form xmlns="http://v8.1c.ru/8.3/xcf/logform" version="2.20"/>"#,
+    );
+    write(
+        "Catalogs/Items/Forms/Main/Ext/Form/Module.bsl",
+        "Procedure OnOpen(Cancel)\n\tHandlers.Run();\nEndProcedure\n\nProcedure OnClose(Exit)\n\tHandlers.Run();\nEndProcedure\n",
+    );
+    write(
+        "Catalogs/Items/Commands/Refresh/Ext/CommandModule.bsl",
+        "Procedure CommandProcessing(CommandParameter, CommandExecuteParameters)\n\tHandlers.Run();\nEndProcedure\n",
+    );
+    write("Catalogs/Broken.xml", "<MetaDataObject");
+    write("Catalogs/Broken/Forms/Main.xml", &form);
+
+    let runtime = bootstrap_runtime();
+    // В такой предел каталог раскладки не вмещает ни одного объекта.
+    let service = crate::infrastructure::daemon::v13_service::CanonicalV13ReadService::with_directory_fact_limit_for_test(1);
+    let cancellation = CancellationToken::new();
+    struct ResetOverride;
+    impl Drop for ResetOverride {
+        fn drop(&mut self) {
+            crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
+                .with(|slot| *slot.borrow_mut() = None);
+        }
+    }
+    let _reset_override = ResetOverride;
+    crate::infrastructure::application_ports::CODE_INTELLIGENCE_PROVIDER_OVERRIDE
+        .with(|slot| *slot.borrow_mut() = Some(vec![Arc::new(FileNamedCallGraph)]));
+    let branch = |at: &str| {
+        let request = InvocationRequest::new(
+            ToolIdentity::View,
+            serde_json::json!({ "at": at }),
+            std::fs::canonicalize(workspace.path())
+                .unwrap()
+                .to_string_lossy(),
+            7_000,
+        )
+        .unwrap();
+        let execution = bind_workspace_invocation(
+            &request,
+            &runtime.workspace_actors,
+            Arc::clone(&runtime.deliveries),
+            Arc::clone(&runtime.provider_hosts),
+            Arc::clone(&runtime.runtime_resources),
+            None,
+            runtime.capture_response_deadline_for_test(),
+        )
+        .unwrap()
+        .begin_execution(&cancellation)
+        .unwrap();
+        let result = service.execute(&execution, cancellation.clone()).unwrap();
+        let result = execution
+            .publish(Ok(result), &cancellation)
+            .unwrap()
+            .unwrap();
+        assert!(result.ok, "{at}: {result:?}");
+        result.data.unwrap()
+    };
+    let addresses = |data: &serde_json::Value| {
+        data["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["at"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let run = "main:CommonModule.Handlers.Method.Run";
+    let next = "main:CommonModule.Handlers.Method.Next";
+    let on_open = "main:Catalog.Items.Form.Main.Module.Form.Method.OnOpen";
+    let refresh = "main:Catalog.Items.Command.Refresh.Module.Command.Method.CommandProcessing";
+
+    let callers = branch(&format!("{run}.Caller"));
+    assert_eq!(
+        addresses(&callers),
+        [
+            next,
+            on_open,
+            "main:Catalog.Items.Form.Main.Module.Form.Method.OnClose",
+            refresh,
+        ]
+    );
+    assert_eq!(callers["props"]["total"], 4);
+    assert!(callers.get("limits").is_none(), "{callers}");
+
+    let partial = branch(&format!("{next}.Caller"));
+    assert_eq!(addresses(&partial), [on_open]);
+    assert_eq!(partial["props"]["total"], 3);
+    assert_eq!(partial["limits"][0]["kind"], "unaddressablePeer");
+    assert_eq!(partial["limits"][0]["count"], 2);
+
+    for method in [on_open, refresh] {
+        assert_eq!(addresses(&branch(&format!("{method}.Callee"))), [run]);
+        assert!(addresses(&branch(&format!("{method}.Caller"))).is_empty());
+    }
+}
 /// rule: INV.APP.DEFERRED-READ
 #[test]
 fn saved_call_graph_pages_survive_deleted_owner_without_analyzer_reads() {

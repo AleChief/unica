@@ -1,6 +1,8 @@
 //! `unica.view`: узел, его ветви и граф вызовов.
 
 use super::*;
+use crate::infrastructure::daemon::server::ActorReadSourceCapability;
+use std::cell::RefCell;
 
 impl CanonicalV13ReadService {
     pub(super) fn execute_view(
@@ -384,7 +386,7 @@ impl CanonicalV13ReadService {
                 cancellation,
             ) {
                 Ok(initial) => {
-                    let (summary, directory) = match complete_branch(initial, direction, |limit| {
+                    let summary = match complete_branch(initial, direction, |limit| {
                         self.call_graph_summary(invocation, &owner, limit, cancellation)
                     }) {
                         Ok(answer) => answer,
@@ -434,35 +436,55 @@ impl CanonicalV13ReadService {
                     }
                     // Сосед, которого анализатор называет файлом, получает адрес
                     // через раскладку: файл модуля → дескриптор → узел → роль
-                    // модуля. Раскладка строится один раз и только когда такой
-                    // сосед есть; кого раскладка не размещает, тот остаётся в
-                    // `limits`.
-                    let directory = match directory {
-                        Some(directory) => Some(directory),
-                        None if summary.names_a_peer_by_file(direction) => {
-                            match self.layout_directory(
-                                invocation,
-                                Some(owner.to_string()),
-                                owner.source_set(),
-                                cancellation,
-                            ) {
-                                Ok(directory) => Some(directory),
-                                Err(refusal) => return *refusal,
-                            }
+                    // модуля. Читаются только файлы самого соседа: каталог всего
+                    // набора ради одного адреса на большой конфигурации не
+                    // помещается в свой предел. Кого раскладка не размещает, тот
+                    // остаётся в `limits`; прерванный поиск — отказ, а не
+                    // отсутствие адреса.
+                    let peers = if summary.names_a_peer_by_file(direction) {
+                        match admitted_read_source(
+                            invocation.read_sources(),
+                            |source| source.source_set_name(),
+                            Some(at),
+                            owner.source_set(),
+                        ) {
+                            Ok(source) => Some(source),
+                            Err(refusal) => return *refusal,
                         }
-                        None => None,
+                    } else {
+                        None
                     };
-                    let source_set = owner.source_set();
+                    let located = RefCell::new(BTreeMap::new());
+                    let interrupted = RefCell::new(None);
                     let data = branch_collection(&address, direction, &summary, |path| {
-                        let directory = directory.as_ref()?;
-                        let (placed, role) = placed_for_module_file(path)?;
-                        let entry = directory.locate_path(&placed)?;
-                        let entry = entry.owner;
-                        if entry.at().split(':').next() != Some(source_set) {
+                        if interrupted.borrow().is_some() {
                             return None;
                         }
-                        QualifiedAddress::parse(&format!("{}.Module.{role}", entry.at())).ok()
+                        if let Some(known) = located.borrow().get(path) {
+                            return Option::<QualifiedAddress>::clone(known);
+                        }
+                        let (placed, role) = placed_for_module_file(path)?;
+                        let found = match self.locate_module_owner(
+                            peers.as_ref()?,
+                            &placed,
+                            cancellation,
+                        ) {
+                            Ok(found) => found.and_then(|(owner, _)| {
+                                QualifiedAddress::parse(&format!("{owner}.Module.{role}")).ok()
+                            }),
+                            Err(error) => {
+                                if !leaves_a_peer_unaddressed(&error) {
+                                    *interrupted.borrow_mut() = Some(error);
+                                }
+                                None
+                            }
+                        };
+                        located.borrow_mut().insert(path.to_string(), found.clone());
+                        found
                     });
+                    if let Some(error) = interrupted.into_inner() {
+                        return find_build_error_result(Some(at.to_string()), error);
+                    }
                     let mut answer = service.view_preloaded_collection(
                         request,
                         &owner,
@@ -785,41 +807,18 @@ impl CanonicalV13ReadService {
     ///
     /// Личность узла строится из адреса; модуль формы или команды анализатор
     /// называет файлом, и путь к нему даёт раскладка — та же, которой живёт
-    /// `resolve`. Раскладка строится только для таких адресов и возвращается
-    /// вызывающему, чтобы соседей, названных файлом, не переводить второй
-    /// сборкой.
+    /// `resolve`.
     pub(super) fn call_graph_summary(
         &self,
         invocation: &ActorBoundExecution,
         method_at: &QualifiedAddress,
         limit: usize,
         cancellation: &CancellationToken,
-    ) -> Result<(CallGraphSummary, Option<FindIndex>), Box<DomainResult>> {
-        let mut directory = None;
+    ) -> Result<CallGraphSummary, Box<DomainResult>> {
         let identity = match CallGraphIdentity::from_address(method_at, None) {
             Err(CallGraphIdentityError::PathRequired) => {
-                let built = self.layout_directory(
-                    invocation,
-                    Some(method_at.to_string()),
-                    method_at.source_set(),
-                    cancellation,
-                )?;
-                let owner = owning_metadata_address(method_at);
-                let path = built
-                    .locate_address(&owner)
-                    .and_then(|entry| module_file_for_placed(entry.kind(), entry.placed_path()?))
-                    .ok_or_else(|| {
-                        Box::new(error_result(
-                            Some(method_at.to_string()),
-                            RefusalCode::NotFound,
-                            format!(
-                                "the source layout does not place the module file of `{owner}`"
-                            ),
-                        ))
-                    })?;
-                let identity = CallGraphIdentity::from_address(method_at, Some(&path));
-                directory = Some(built);
-                identity
+                let path = self.call_graph_module_file(invocation, method_at, cancellation)?;
+                CallGraphIdentity::from_address(method_at, Some(&path))
             }
             other => other,
         };
@@ -955,6 +954,86 @@ impl CanonicalV13ReadService {
         props.insert("parentStatus".into(), json!(status));
     }
 
+    /// Файл модуля формы или команды, которым анализатор называет `method_at`.
+    /// Каталог набора строится, только если место владельца не следует из его
+    /// адреса.
+    fn call_graph_module_file(
+        &self,
+        invocation: &ActorBoundExecution,
+        method_at: &QualifiedAddress,
+        cancellation: &CancellationToken,
+    ) -> Result<String, Box<DomainResult>> {
+        let at = method_at.to_string();
+        let owner_at = owning_metadata_address(method_at);
+        let owner = QualifiedAddress::parse(&owner_at).ok();
+        let source = admitted_read_source(
+            invocation.read_sources(),
+            |source| source.source_set_name(),
+            Some(&at),
+            method_at.source_set(),
+        )?;
+        let point = match owner
+            .as_ref()
+            .and_then(|owner| metadata_layout_path(owner, source.source_kind()))
+        {
+            Some(relative) => self
+                .locate_module_owner(&source, &relative, cancellation)
+                .map_err(|error| Box::new(find_build_error_result(Some(at.clone()), error)))?
+                .filter(|(located, _)| Some(located) == owner.as_ref())
+                .map(|(_, placed)| placed),
+            None => None,
+        };
+        let placed = match point {
+            Some(placed) => Some(placed),
+            None => self
+                .layout_directory(
+                    invocation,
+                    Some(at.clone()),
+                    method_at.source_set(),
+                    cancellation,
+                )?
+                .locate_address(&owner_at)
+                .and_then(|entry| entry.placed_path().map(str::to_string)),
+        };
+        owner
+            .as_ref()
+            .and_then(|owner| owner.segments().last())
+            .zip(placed)
+            .and_then(|(owner, placed)| module_file_for_placed(owner.kind().as_str(), &placed))
+            .ok_or_else(|| {
+                Box::new(error_result(
+                    Some(at),
+                    RefusalCode::NotFound,
+                    format!("the source layout does not place the module file of `{owner_at}`"),
+                ))
+            })
+    }
+
+    /// Адрес формы или команды по месту в раскладке набора и само это место.
+    /// Читаются только цель и её владельцы, как у `resolve` по пути.
+    fn locate_module_owner(
+        &self,
+        source: &ActorReadSourceCapability,
+        placed: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<(QualifiedAddress, String)>, FindBuildError> {
+        let root = source.retained_root();
+        let layout = [LayoutFindSource::new(
+            source.source_set_name(),
+            source.source_kind(),
+            root.as_ref(),
+        )];
+        let entry =
+            self.find_builder
+                .locate_path(&layout, placed, source.deadline(), cancellation)?;
+        Ok(entry.and_then(|entry| {
+            let address = QualifiedAddress::parse(entry.at()).ok()?;
+            // Путь описания формы называет её раздел `Metadata`.
+            let owner = address.form_metadata_owner().unwrap_or(address);
+            Some((owner, entry.placed_path()?.to_string()))
+        }))
+    }
+
     /// Справочник раскладки одного допущенного набора — тот же, что строит
     /// `resolve`: адрес ↔ место в исходниках.
     pub(super) fn layout_directory(
@@ -1051,4 +1130,15 @@ fn declared_source_root_view(
         None => result,
     };
     enforce_view_result_limit(result, requested_at)
+}
+
+/// Сбой, который говорит только об одном файле соседа: его описание
+/// повреждено, не читается или неоднозначно. Адреса у соседа нет, а ответ
+/// ветви остаётся верным. Отмена, срок и смена исходников сюда не входят.
+fn leaves_a_peer_unaddressed(error: &FindBuildError) -> bool {
+    error.detail() == Some(RefusalDetail::SourceUnreadable)
+        || matches!(
+            error.code(),
+            RefusalCode::InvalidSource | RefusalCode::BadValue
+        )
 }
