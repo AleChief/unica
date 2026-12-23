@@ -423,7 +423,7 @@ impl TextQuery {
             return Ok(Self {
                 matcher: SearchMatcher::Regex(compile(query)?),
                 mode: "regex",
-                candidates: None,
+                candidates: required_text_candidates(query, ignore_case),
                 candidate_bytes,
             });
         }
@@ -464,32 +464,163 @@ impl CandidateBytes {
 /// alternation of its simple case-folding class, the same classes the
 /// matcher folds by.
 fn case_folded_candidates(query: &str) -> Option<String> {
-    use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
     let mut pattern = String::new();
     for character in query.chars() {
-        let mut class = ClassUnicode::new([ClassUnicodeRange::new(character, character)]);
-        class.try_case_fold_simple().ok()?;
-        let variants = class
-            .iter()
-            .flat_map(|range| range.start()..=range.end())
-            .collect::<Vec<_>>();
-        if variants.len() > 1 {
-            pattern.push('(');
-        }
-        for (index, variant) in variants.iter().enumerate() {
-            if index > 0 {
-                pattern.push('|');
-            }
-            if r"\^$.|?*+()[]{}".contains(*variant) {
-                pattern.push('\\');
-            }
-            pattern.push(*variant);
-        }
-        if variants.len() > 1 {
-            pattern.push(')');
-        }
+        push_one_of(&mut pattern, &case_variants(character)?);
     }
     Some(pattern)
+}
+
+/// The simple case-folding class of a character, itself included.
+fn case_variants(character: char) -> Option<Vec<char>> {
+    use regex_syntax::hir::{ClassUnicode, ClassUnicodeRange};
+    let mut class = ClassUnicode::new([ClassUnicodeRange::new(character, character)]);
+    class.try_case_fold_simple().ok()?;
+    Some(
+        class
+            .iter()
+            .flat_map(|range| range.start()..=range.end())
+            .collect(),
+    )
+}
+
+/// Appends an expression that accepts any one of the characters.
+fn push_one_of(pattern: &mut String, variants: &[char]) {
+    if variants.len() > 1 {
+        pattern.push('(');
+    }
+    for (index, variant) in variants.iter().enumerate() {
+        if index > 0 {
+            pattern.push('|');
+        }
+        if r"\^$.|?*+()[]{}".contains(*variant) {
+            pattern.push('\\');
+        }
+        pattern.push(*variant);
+    }
+    if variants.len() > 1 {
+        pattern.push(')');
+    }
+}
+
+/// Selects the lines that hold the text every match of the expression must
+/// hold; the matcher still decides each of them. `None` when the expression
+/// has no such text.
+fn required_text_candidates(query: &str, ignore_case: bool) -> Option<CandidatePattern> {
+    let hir = regex_syntax::ParserBuilder::new()
+        .case_insensitive(ignore_case)
+        .build()
+        .parse(query)
+        .ok()?;
+    RequiredText::of(&hir).map(|text| CandidatePattern::Extended(text.pattern))
+}
+
+/// Text every match of an expression holds on its line.
+#[derive(Default)]
+struct RequiredText {
+    /// The text as a POSIX extended expression.
+    pattern: String,
+    /// The number of characters of its shortest variant.
+    length: usize,
+}
+
+impl RequiredText {
+    /// The longest text the expression requires in one piece.
+    fn of(hir: &regex_syntax::hir::Hir) -> Option<Self> {
+        use regex_syntax::hir::HirKind;
+        match hir.kind() {
+            HirKind::Literal(_) | HirKind::Class(_) => {
+                let mut text = Self::default();
+                text.append(hir).then_some(text)
+            }
+            HirKind::Capture(capture) => Self::of(&capture.sub),
+            HirKind::Repetition(repetition) if repetition.min > 0 => Self::of(&repetition.sub),
+            HirKind::Repetition(_) | HirKind::Empty | HirKind::Look(_) => None,
+            HirKind::Concat(parts) => {
+                let mut longest = None;
+                let mut adjacent = Self::default();
+                for part in parts {
+                    // An assertion takes no characters: its neighbours stay
+                    // adjacent.
+                    if matches!(part.kind(), HirKind::Look(_)) || adjacent.append(part) {
+                        continue;
+                    }
+                    longest = Self::longer(longest, Some(std::mem::take(&mut adjacent)));
+                    longest = Self::longer(longest, Self::of(part));
+                }
+                Self::longer(longest, Some(adjacent))
+            }
+            // A match takes one branch, so each of them must require a text.
+            HirKind::Alternation(branches) => {
+                let texts = branches.iter().map(Self::of).collect::<Option<Vec<_>>>()?;
+                let length = texts.iter().map(|text| text.length).min()?;
+                let patterns = texts
+                    .into_iter()
+                    .map(|text| text.pattern)
+                    .collect::<Vec<_>>();
+                Some(Self {
+                    pattern: format!("({})", patterns.join("|")),
+                    length,
+                })
+            }
+        }
+    }
+
+    /// Appends a literal or one letter in several cases; `false` leaves the
+    /// text as it was.
+    fn append(&mut self, hir: &regex_syntax::hir::Hir) -> bool {
+        use regex_syntax::hir::{Class, HirKind};
+        // Git splits a pattern at a line feed, and an argument holds no NUL.
+        let passes = |character: &char| !matches!(character, '\n' | '\0');
+        match hir.kind() {
+            HirKind::Literal(literal) => {
+                let Ok(text) = std::str::from_utf8(&literal.0) else {
+                    return false;
+                };
+                if !text.chars().all(|character| passes(&character)) {
+                    return false;
+                }
+                for character in text.chars() {
+                    push_one_of(&mut self.pattern, &[character]);
+                    self.length += 1;
+                }
+                true
+            }
+            HirKind::Class(Class::Unicode(class)) => {
+                let mut characters = class
+                    .iter()
+                    .flat_map(|range| range.start()..=range.end())
+                    .peekable();
+                let Some(cases) = characters.peek().copied().and_then(case_variants) else {
+                    return false;
+                };
+                let mut variants = Vec::new();
+                for character in characters {
+                    if !passes(&character) || !cases.contains(&character) {
+                        return false;
+                    }
+                    variants.push(character);
+                }
+                push_one_of(&mut self.pattern, &variants);
+                self.length += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn longer(left: Option<Self>, right: Option<Self>) -> Option<Self> {
+        left.into_iter()
+            .chain(right)
+            .filter(|text| text.length > 0)
+            .reduce(|left, right| {
+                if right.length > left.length {
+                    right
+                } else {
+                    left
+                }
+            })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -774,7 +905,8 @@ pub(in crate::infrastructure::daemon) fn scan_text_page<'a>(
 ) -> Result<TextScan, TextSearchError> {
     let scan = scan_with(request, request.engine, cancellation)?;
     // A Git record whose file is unknown leaves coverage the walk can name
-    // file by file and a cursor can carry; such a page is read again.
+    // file by file and a cursor can carry; such a page is read again. So is
+    // a page Git could not start to read.
     if request.engine == TextEngine::Git && scan.uncovered_lower_bound {
         return scan_with(request, TextEngine::Walk, cancellation);
     }
@@ -915,9 +1047,13 @@ fn git_source(
             RefusalCode::Cancelled,
             "text search was cancelled",
         ))),
-        CandidateEnd::Unavailable(message) | CandidateEnd::Failed(message) => {
-            Err(TextSearchError::Engine(message))
+        // Git read nothing, as when the pattern outgrows a command line: the
+        // walk answers instead.
+        CandidateEnd::Unavailable(_) => {
+            collector.uncovered_lower_bound = true;
+            Ok(Flow::Stop)
         }
+        CandidateEnd::Failed(message) => Err(TextSearchError::Engine(message)),
     }
 }
 
@@ -1893,6 +2029,46 @@ mod proof_context_tests {
             .external_module(&source, relative, None, &cancellation)
             .unwrap()
             .is_some());
+    }
+}
+
+#[cfg(test)]
+mod required_text_tests {
+    use super::*;
+
+    /// A regular expression is read through Git by the text each of its
+    /// matches must hold, and by the walk when it has no such text.
+    #[test]
+    fn a_regular_expression_preselects_lines_by_the_text_it_requires() {
+        for (query, ignore_case, expected) in [
+            (r"Recalc\w+\(", false, Some("Recalc")),
+            (r"Need(le|ed)", false, Some("Need")),
+            (r"\bStock\b\s*=", false, Some("Stock")),
+            (
+                r"^\s*(Procedure|Function)\s+Fill",
+                false,
+                Some("(Procedure|Function)"),
+            ),
+            (r"(Lock)+\d", false, Some("Lock")),
+            (r"a\.b\[", false, Some(r"a\.b\[")),
+            (r"[Дд]ата", false, Some("(Д|д)ата")),
+            (r"no\d", true, Some("(N|n)(O|o)")),
+            (r"(?i)no\d", false, Some("(N|n)(O|o)")),
+            (r"\w+", false, None),
+            (r"Stock|\d+", false, None),
+            (r"(Stock)?\d", false, None),
+            (r"[a-z]", false, None),
+            (r"\n", false, None),
+            (r"\x00", false, None),
+            (r"", false, None),
+        ] {
+            let candidates = TextQuery::new(query, true, ignore_case).unwrap().candidates;
+            assert_eq!(
+                candidates,
+                expected.map(|text| CandidatePattern::Extended(text.to_owned())),
+                "{query} ignoreCase {ignore_case}"
+            );
+        }
     }
 }
 

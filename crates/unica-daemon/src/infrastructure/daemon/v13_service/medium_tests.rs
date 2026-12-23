@@ -3577,8 +3577,15 @@ fn literal_search_engines_agree_on_matches_order_and_addresses() {
         json!({"query":"Needle","limit":3}),
         json!({"query":"needle","ignoreCase":true,"limit":2}),
         json!({"query":"процедура","ignoreCase":true}),
-        // A regular expression is read by the walk in either case.
+        // A regular expression is preselected by the text it requires; the
+        // last one has none and is read by the walk.
         json!({"query":"Need(le|ed)","regex":true,"limit":4}),
+        json!({"query":r"\bneedle\b\W","regex":true,"ignoreCase":true,"limit":2}),
+        json!({"query":r"(layout|directory)$","regex":true,"limit":1}),
+        json!({"query":r"^[/\s]*(?i:процедура)\s","regex":true}),
+        json!({"query":r"\w+\(","regex":true,"limit":1}),
+        json!({"query":r"^\w+ \w+","regex":true,"limit":2}),
+        json!({"query":r"\w+","regex":true,"limit":20}),
     ] {
         let walk = text_search_pages(workspace.path(), TextEngine::Walk, question.clone());
         let git = text_search_pages(workspace.path(), TextEngine::Git, question.clone());
@@ -3637,6 +3644,36 @@ fn literal_search_engines_agree_on_matches_order_and_addresses() {
         json!({"query":"процедура","ignoreCase":true}),
     ));
     assert_eq!(case.len(), 6, "{case:?}");
+}
+
+/// A query whose Git pattern outgrows the command line of the system is
+/// answered by the walk, not refused.
+/// rule: INV.APP.LITERAL-SEARCH
+#[test]
+fn query_too_long_for_a_git_command_line_is_answered_by_the_walk() {
+    let workspace = text_engine_workspace();
+    let long = "Needle".repeat(35_000);
+    let cased = "Needle".repeat(1_200);
+    std::fs::write(
+        workspace.path().join("src/Extra.bsl"),
+        format!("{long}\n{cased}7\n"),
+    )
+    .unwrap();
+    for (question, line) in [
+        (json!({"query": long}), 1),
+        (
+            json!({"query": format!(r"^{cased}\d"), "regex": true, "ignoreCase": true}),
+            2,
+        ),
+    ] {
+        let hits = text_search_matches(&text_search_pages(
+            workspace.path(),
+            TextEngine::Git,
+            question,
+        ));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["line"], line);
+    }
 }
 
 /// The first page of either engine carries the exact volume of the
