@@ -6,28 +6,24 @@ permissions:
   contents: read
 jobs:
   probe:
+    name: ${{ matrix.code }}
+    strategy:
+      fail-fast: false
+      matrix: { code: [base, fix] }
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - if: matrix.code == 'base'
+        run: git checkout b207c5f8259e8899c194ab16917a8c981d85e40d -- crates/unica-daemon/src/infrastructure/daemon/v13_service/view_tool.rs crates/unica-daemon/src/infrastructure/daemon/v13_call_graph.rs
       - run: cargo build --quiet --locked -p unica-product --bin unica
       - run: |
           set +e
           PY=$(ls -d /opt/hostedtoolcache/Python/3.12.*/x64/bin/python | tail -1)
-          $PY probe/run.py "$RUNNER_TEMP/a"; echo "PROBE exit plain $?"
-          $PY probe/run.py "$RUNNER_TEMP/b" deps; echo "PROBE exit deps $?"
-  big:
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - run: cargo build --quiet --locked -p unica-product --bin unica
+          $PY probe/big.py "$RUNNER_TEMP/m" 20000 2000; echo "PROBE exit medium $?"
+          $PY probe/big.py "$RUNNER_TEMP/b" 50000 0; echo "PROBE exit big $?"
       - run: |
           set +e
-          PY=$(ls -d /opt/hostedtoolcache/Python/3.12.*/x64/bin/python | tail -1)
-          $PY probe/big.py "$RUNNER_TEMP/s" 100; echo "PROBE exit small $?"
-          $PY probe/big.py "$RUNNER_TEMP/b" 50000; echo "PROBE exit big $?"
+          cargo test --quiet --locked -p unica-daemon --lib call_graph 2>&1 | grep -vE '^$' | tail -25 | sed 's/^/PROBE test /'
