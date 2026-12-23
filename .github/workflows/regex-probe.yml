@@ -4,21 +4,38 @@ on:
     branches: [ci/regex-probe]
 permissions:
   contents: read
+env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
 jobs:
-  probe:
+  time:
     strategy:
       fail-fast: false
-      matrix: { os: [windows-latest, ubuntu-latest] }
+      matrix: { os: [windows-latest, ubuntu-latest], side: [before, after] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
+    env: { SIDE: "${{ matrix.side }}" }
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - if: matrix.side == 'after'
+        run: git checkout b281c54a85cd0b1f4807e3fe952a98a8da4746c2 -- crates
       - run: cargo build --release --quiet --locked -p unica-product --bin unica
       - run: |
-          set +e
           PY=$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/python.exe "$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/bin/python 2>/dev/null | tail -1)
-          "$PY" probe/regex.py "$RUNNER_TEMP/a" 8000 git; echo "PROBE exit git $?"
-          "$PY" probe/regex.py "$RUNNER_TEMP/b" 8000 plain; echo "PROBE exit plain $?"
+          "$PY" probe/regex.py "$RUNNER_TEMP/a" 8000 git
+  tests:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, ubuntu-latest], side: [before, after] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: git checkout b281c54a85cd0b1f4807e3fe952a98a8da4746c2 -- crates
+      - if: matrix.side == 'before'
+        run: |
+          sed -i 's/candidates: required_text_candidates(query, ignore_case),/candidates: None,/' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
+          grep -c 'candidates: None,' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
+      - run: cargo test --quiet --locked -p unica-daemon --lib -- required_text_tests literal_ overlong_candidate 2>&1 | tail -40; exit ${PIPESTATUS[0]}

@@ -30,9 +30,10 @@ def finish(args):
     return {"summary": "gave up"}, time.monotonic() - start
 try:
     finish({"query": "NothingLikeThis"})
-    for _ in range(3):
-        for args in ({"query": "RecalcStock"}, {"query": "RecalcStock", "ignoreCase": True}, {"query": "RecalcStock", "regex": True}, {"query": r"Recalc\w+\(", "regex": True}):
+    simple = [{"query": "RecalcStock"}, {"query": "RecalcStock", "ignoreCase": True}, {"query": "RecalcStock", "regex": True}, {"query": r"Recalc\w+\(", "regex": True}, {"query": r"recalc\w+\(", "regex": True, "ignoreCase": True}, {"query": r"^\s*Procedure\s+(Recalc|Absent)\w*", "regex": True}, {"query": r"Missing\w+|Recalc\w+", "regex": True}]
+    broad = [{"query": r"\w+\(", "regex": True}, {"query": r"\w+\s*=\s*Item", "regex": True}, {"query": r"\d+;", "regex": True}, {"query": r"^\w+17\d", "regex": True}, {"query": r"\w\d\d$", "regex": True}]
+    for args in simple * 3 + broad * 2:
             r, spent = finish(dict(args)); d = r.get("data") or {}
-            print("PROBE", os.name, N, sys.argv[3], json.dumps(args), f"{spent:.1f}s ok={r.get('ok')} matches={(d.get('totals') or {}).get('matches')} files={(d.get('totals') or {}).get('files')} {r.get('summary') if not r.get('ok') else ''}", flush=True)
+            print("PROBE", os.name, os.environ.get("SIDE"), sys.argv[3], json.dumps(args), f"{spent:.1f}s ok={r.get('ok')} matches={(d.get('totals') or {}).get('matches')} files={(d.get('totals') or {}).get('files')} {r.get('summary') if not r.get('ok') else ''}", flush=True)
 finally:
     server.close()
