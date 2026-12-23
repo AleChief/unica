@@ -1,24 +1,30 @@
-name: Regex probe
+name: Regex time
 on:
   push:
-    branches: [ci/regex-probe]
+    branches: [ci/regex-time]
 permissions:
   contents: read
-env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
 jobs:
-  tests:
+  time:
     strategy:
       fail-fast: false
-      matrix: { os: [windows-latest, ubuntu-latest], side: [before, after] }
+      matrix: { os: [windows-latest, ubuntu-latest] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false, fetch-depth: 0 }
-      - run: git checkout 7f73c347067c1030032ff3eee492ae2a4edbe26a -- crates
-      - if: matrix.side == 'before'
-        run: |
-          sed -i 's/candidates: required_text_candidates(query, ignore_case),/candidates: None,/; s/CandidateEnd::Unavailable(_) => {/CandidateEnd::Unavailable(message) if !message.is_empty() => return Err(TextSearchError::Engine(message)),\n        CandidateEnd::Unavailable(_) => {/' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
-          grep -c 'candidates: None,' crates/unica-daemon/src/infrastructure/daemon/text_search.rs
-      - run: cargo test --quiet --locked -p unica-daemon --lib -- required_text_tests literal_ overlong_candidate query_too_long 2>&1 | tail -40; exit ${PIPESTATUS[0]}
+      - run: |
+          E=""; [ "$RUNNER_OS" = Windows ] && E=.exe
+          mkdir -p bin/before bin/after
+          cargo build --release --quiet --locked -p unica-product --bin unica; cp target/release/unica$E bin/before/
+          git checkout 7f73c347067c1030032ff3eee492ae2a4edbe26a -- crates
+          cargo build --release --quiet --locked -p unica-product --bin unica; cp target/release/unica$E bin/after/
+          cmp bin/before/unica$E bin/after/unica$E && exit 1 || echo "binaries differ"
+      - run: |
+          set +e
+          E=""; [ "$RUNNER_OS" = Windows ] && E=.exe
+          PY=$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/python.exe "$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/bin/python 2>/dev/null | tail -1)
+          for s in before after; do SIDE=$s PROBE_BINARY="$PWD/bin/$s/unica$E" "$PY" probe/regex.py "$RUNNER_TEMP/$s" 8000 git; echo "PROBE exit $s $?"; done

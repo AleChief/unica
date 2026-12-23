@@ -3,7 +3,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]; sys.path.insert(0, str(ROOT))
 from tests.ci import test_acceptance_scenarios as t
 from tests.ci.acceptance_profiles import isolated_environment
-t.BINARY = ROOT / "target/release" / ("unica.exe" if os.name == "nt" else "unica")
+t.BINARY = Path(os.environ["PROBE_BINARY"])
 work = Path(sys.argv[1]).resolve(); N = int(sys.argv[2]); in_git = sys.argv[3] == "git"
 ws = work / "ws"; state = work / "state"; state.mkdir(parents=True); cf = ws / "src/cf"
 NS = 'xmlns="http://v8.1c.ru/8.3/MDClasses" version="2.20"'
