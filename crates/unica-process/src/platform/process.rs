@@ -1904,7 +1904,7 @@ impl ManagedChild {
     {
         drop(self.take_stdin());
         self.wait_for_line_output_inner(
-            StreamFraming::Lines {
+            StreamFraming::ObservedLines {
                 max_bytes: max_line_bytes,
             },
             &mut |number, bytes| match on_line(number, bytes) {
@@ -3847,6 +3847,10 @@ enum StreamFraming {
     /// LF-terminated lines of at most `max_bytes`; an unterminated tail is
     /// still a line.
     Lines { max_bytes: usize },
+    /// [`StreamFraming::Lines`] for a consumer that never answers the
+    /// process: the lines completed by one read are handed over together,
+    /// after the report of a line too long in the same read.
+    ObservedLines { max_bytes: usize },
     /// A protocol frame is complete only after its LF, even if it parses as JSON.
     JsonLines { max_bytes: usize },
     /// `delimiter`-terminated records of any length; an unterminated tail is
@@ -3907,9 +3911,9 @@ where
     R: Read + Send + 'static,
 {
     let (delimiter, max_bytes) = match framing {
-        StreamFraming::Lines { max_bytes } | StreamFraming::JsonLines { max_bytes } => {
-            (b'\n', Some(max_bytes))
-        }
+        StreamFraming::Lines { max_bytes }
+        | StreamFraming::ObservedLines { max_bytes }
+        | StreamFraming::JsonLines { max_bytes } => (b'\n', Some(max_bytes)),
         StreamFraming::Records { delimiter } => (delimiter, None),
         StreamFraming::Chunks => return start_chunk_reader(pipe),
     };
@@ -3947,7 +3951,10 @@ where
                     rest = &rest[end + 1..];
                     let message = if too_long {
                         LineMessage::TooLong(line_number)
-                    } else if matches!(framing, StreamFraming::Records { .. }) {
+                    } else if matches!(
+                        framing,
+                        StreamFraming::Records { .. } | StreamFraming::ObservedLines { .. }
+                    ) {
                         records.push((line_number, std::mem::take(&mut line)));
                         line_number = line_number.saturating_add(1);
                         continue;
@@ -3969,7 +3976,9 @@ where
                 let _ = sender.send(LineMessage::TooLong(line_number));
             } else if !line.is_empty() {
                 let message = match framing {
-                    StreamFraming::Lines { .. } => LineMessage::Line(line_number, line),
+                    StreamFraming::Lines { .. } | StreamFraming::ObservedLines { .. } => {
+                        LineMessage::Line(line_number, line)
+                    }
                     StreamFraming::Records { .. } | StreamFraming::JsonLines { .. } => {
                         LineMessage::Unterminated(line_number)
                     }
@@ -4049,10 +4058,18 @@ fn drain_replied_line_messages(
         };
     };
     // An observer waits for the next line within one poll interval instead
-    // of returning at the first empty channel: the reader hands over one line
-    // at a time, so polling would cap a long stream at one line per interval.
+    // of returning at the first empty channel: the reader hands over one read
+    // at a time, so polling would cap a long stream at one read per interval.
     let observe_slice_end = Instant::now() + PROCESS_POLL_INTERVAL;
     loop {
+        // A reader that is always ahead must not hide a cancellation or a
+        // deadline from the wait.
+        if !wait_for_end
+            && matches!(kind, LineStreamKind::Observe)
+            && Instant::now() >= observe_slice_end
+        {
+            return LineDrain::Pending;
+        }
         let wait = if wait_for_end {
             Some(READER_WAIT_LIMIT)
         } else if matches!(kind, LineStreamKind::Observe | LineStreamKind::JsonLines) {
@@ -7342,6 +7359,59 @@ mod medium_tests {
             },
             receiver,
         )
+    }
+
+    #[test]
+    fn observed_lines_of_one_read_are_handed_over_together() {
+        let receiver = super::start_line_reader(
+            Some(std::io::Cursor::new(b"one\ntoo long\ntwo\nend".to_vec())),
+            super::StreamFraming::ObservedLines { max_bytes: 4 },
+        );
+        let messages = receiver.unwrap().iter().collect::<Vec<_>>();
+        let [super::LineMessage::TooLong(2), super::LineMessage::Records(lines), super::LineMessage::Line(4, tail), super::LineMessage::End] =
+            messages.as_slice()
+        else {
+            panic!("{} messages", messages.len());
+        };
+        assert_eq!(lines, &[(1, b"one".to_vec()), (3, b"two".to_vec())]);
+        assert_eq!(tail, b"end");
+    }
+
+    /// A reader that is always ahead of its consumer returns control to the
+    /// wait, which then sees a cancellation or a deadline.
+    #[test]
+    fn endless_observed_lines_return_control_to_the_wait() {
+        struct Endless;
+        impl Read for Endless {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                bytes[..2].copy_from_slice(b"x\n");
+                Ok(2)
+            }
+        }
+        let receiver = super::start_line_reader(
+            Some(Endless),
+            super::StreamFraming::ObservedLines { max_bytes: 1024 },
+        );
+        let started = Instant::now();
+        let mut lines = 0;
+        // The reader thread may start later than one interval.
+        while lines == 0 {
+            let drained = super::drain_replied_line_messages(
+                &receiver,
+                &mut |_, _| {
+                    lines += 1;
+                    thread::sleep(Duration::from_millis(1));
+                    if started.elapsed() > Duration::from_secs(5) {
+                        return ProcessLineReply::Stop;
+                    }
+                    ProcessLineReply::Continue
+                },
+                &mut None,
+                false,
+                super::LineStreamKind::Observe,
+            );
+            assert!(matches!(drained, super::LineDrain::Pending));
+        }
     }
 
     #[test]
