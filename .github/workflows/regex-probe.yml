@@ -1,0 +1,24 @@
+name: Regex probe
+on:
+  push:
+    branches: [ci/regex-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, ubuntu-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env: { UNICA_ERROR_REPORTING: "0", PYTHONUTF8: "1" }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: cargo build --release --quiet --locked -p unica-product --bin unica
+      - run: |
+          set +e
+          PY=$(ls -d "$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/python.exe "$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/bin/python 2>/dev/null | tail -1)
+          "$PY" probe/regex.py "$RUNNER_TEMP/a" 8000 git; echo "PROBE exit git $?"
+          "$PY" probe/regex.py "$RUNNER_TEMP/b" 8000 plain; echo "PROBE exit plain $?"
