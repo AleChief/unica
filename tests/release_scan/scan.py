@@ -35,7 +35,7 @@ from unicamap.truth import Dump
 
 HERE = Path(__file__).resolve().parent
 # Секунд на прогон. Задача в GitHub Actions живёт 60 минут, а прогонов до трёх.
-LIMIT = 900 if os.environ.get("GITHUB_ACTIONS") else 1800
+LIMIT = 900 if os.environ.get("GITHUB_ACTIONS") and os.name != "nt" else 1800
 
 
 def known() -> list[dict]:
@@ -69,7 +69,7 @@ def scan(plugin: release.Plugin, source: Path | None, version: str, keep: bool, 
 
     def done() -> dict:
         apart = [] if plugin.runner else ["run "]    # без v8-runner словарь операций запуска короче
-        return report.build(lab, static, version, time.monotonic() - started, quick=quick, scanner=edition(), apart=apart, repeated=lab.repeated, left=lab.left)
+        return report.build(lab, static, version, time.monotonic() - started, quick=quick, scanner=edition(), apart=apart, lacks=plugin.lacks, repeated=lab.repeated, left=lab.left)
 
     def ready(ok: bool, actual: str = "") -> None:
         lab.add("server.start", "Сервер запускается", ok, tool="view", area="contract", sev="crit", cause="server-down", expected="ответ на initialize и список инструментов", actual=actual)

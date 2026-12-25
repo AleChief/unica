@@ -152,6 +152,8 @@ def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
 
 def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]]:
     """Поля, которых больше нет ни в одном ответе инструмента. Сравниваются одинаковые вызовы, удачные в обеих версиях."""
+    lacks = {*old.get("lacks", ()), *new.get("lacks", ())}    # без движка короче словарь операций запуска и сведения о самих движках
+    apart = [x for x, gone in (("run data.operations[]", "v8-runner" in lacks), ("view data.dependencies[]", lacks)) if gone]
     have: dict[str, tuple[set[str], set[str]]] = {}
     for key in old["shapes"].keys() & new["shapes"].keys():
         (tool, x), y = old["shapes"][key], new["shapes"][key][1]
@@ -161,7 +163,7 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
             now.update(y)
     out = []
     for tool, (was, now) in sorted(have.items()):
-        lost = was - now
+        lost = {f for f in was - now if not f"{tool} {f}".startswith(tuple(apart))}
         # вместе с полем пропадает и всё вложенное: называем только верхнее
         out += [{"id": f"field.{tool}.{f}", "tool": tool, "field": f} for f in sorted(lost) if not any(f.startswith((p + ".", p + "[]")) for p in lost)]
     return out

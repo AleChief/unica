@@ -154,6 +154,17 @@ class Stops(unittest.TestCase):
             with self.subTest(left):
                 self.assertEqual(set(self.why()), want)
 
+    def test_field_of_a_missing_engine_is_not_lost(self) -> None:
+        """Без v8-runner короче словарь операций, без любого движка - сведения о нём. Остальные поля сравниваются."""
+        ours = {"run {}": ["run", ["data.operations[].argsSchema", "data.rows"]], "view {}": ["view", ["data.dependencies[].can", "data.title"]]}
+        self.old["shapes"] = ours
+        self.new["shapes"] = {"run {}": ["run", []], "view {}": ["view", []]}
+        rest, run, view = {"field.run.data.rows", "field.view.data.title"}, "field.run.data.operations[].argsSchema", "field.view.data.dependencies[].can"
+        for lacks, want in (((), rest | {run, view}), (("bsl-analyzer",), rest | {run}), (("bsl-analyzer", "v8-runner"), rest)):
+            with self.subTest(lacks=lacks):
+                self.new["lacks"] = lacks
+                self.assertEqual(set(self.why()), want)
+
     def test_field_moved_to_another_answer(self) -> None:
         for before, after, want in (((["a"], []), ([], ["a"]), set()), (([], ["a"]), (["a"], []), set()), ((["a"], None), (None, ["a"]), set()), ((["a"], []), ([], []), {"field.t.a"})):
             for r, values in ((self.old, before), (self.new, after)):
