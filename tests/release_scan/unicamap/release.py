@@ -97,8 +97,10 @@ class Plugin:
 
     @property
     def lacks(self) -> tuple[str, ...]:
-        """Движки, которых рядом с ядром нет. Упакованный плагин обязан найти оба."""
-        return tuple(x for x in ENGINES if self.root.is_file() and not (self.root.parent / f"{x}{EXE}").is_file())
+        """Движки, которых рядом с ядром нет. Упакованный плагин обязан найти оба. Движок из архива своего проекта лежит
+        в папке этого архива: v8-runner-linux-x86_64-musl/v8-runner."""
+        near = lambda x: [self.root.parent / f"{x}{EXE}", *self.root.parent.glob(f"{x}-*/{x}{EXE}")]  # noqa: E731
+        return tuple(x for x in ENGINES if self.root.is_file() and not any(p.is_file() for p in near(x)))
 
 
 def prefetch(plugin: Plugin) -> None:

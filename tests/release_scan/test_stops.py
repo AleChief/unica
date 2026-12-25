@@ -639,6 +639,10 @@ class Releases(unittest.TestCase):
             lab = Lab([])
             lab.lacks = release.Plugin(core, Path(tmp), "").lacks
             self.assertEqual((lab.lacks, release.Plugin(Path(tmp), Path(tmp), "").lacks), (("v8-runner",), ()))
+            inside = Path(tmp) / "v8-runner-linux-x86_64-musl"    # так его раскладывает сборка
+            inside.mkdir()
+            (inside / f"v8-runner{release.EXE}").write_bytes(b"")
+            self.assertEqual(release.Plugin(core, Path(tmp), "").lacks, ())
         for name, want in (("bsl-analyzer", "fail"), ("v8-runner", "skip")):
             r = {"ok": False, "summary": f"{name} is not available", "diagnostics": [{"code": "bundled_tool_missing"}]}
             lab.add(name, name, False, tool="view", call=Call("view", {}, r))

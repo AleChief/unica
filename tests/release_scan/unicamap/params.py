@@ -34,6 +34,8 @@ def service(lab: Lab, b: Bench) -> None:
     c = lab.call("run", {"op": "extension.check", "args": {"нет": 1}}, b.server)
     lab.add("run.args", "run: в args не те поля, названы нужные", not c.ok and "args.input" in str(c.r.get("summary")) and bool(c.code), tool="run", param="args", area="param", cause="refusal-vague", table="Запуск 1С", call=c, expected="отказ называет args.input и args.base")
     if not lab.s.plugin.runner:
+        for name, param in (("dryRun: только план, платформа не запускается", "dryRun"), ("Неизвестная база: отказ, а не проверка другой", "infobase")):
+            lab.add(f"run.{param}", name, None, tool="run", param=param, area="param", cause="no-engine", table="Запуск 1С")
         return
     c = lab.call("run", {"op": "infobase.check", "args": {}, "dryRun": True}, b.server)
     lab.add("run.dryRun", "dryRun: только план, платформа не запускается", c.ok and c.data.get("dryRun") is True, tool="run", param="dryRun", area="param", cause="run", table="Запуск 1С", call=c, expected="dryRun: true в ответе")
