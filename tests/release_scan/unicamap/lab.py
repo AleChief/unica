@@ -127,6 +127,7 @@ class Lab:
         self.panics: list[str] = []
         self.junk: list[str] = []
         self.repeated = 0
+        self.left = 0    # демоны, которые остановились сами по правилам unica
         self.lacks: tuple[str, ...] = ()    # движки, которых рядом с ядром нет
 
     def absent(self, r: dict[str, Any]) -> bool:
@@ -183,6 +184,7 @@ class Lab:
             self.crash = self.crash or crashed(code)
         self.lost += [f"{name}: {x}" for x in s.lost]
         self.repeated += s.repeated
+        self.left += s.left
         self.junk += [f"{name}: {x}" for x in s.junk[:3]]
         for log in [s.home / "stderr.log", *sorted((s.home / "state").rglob("*.log"))]:
             with contextlib.suppress(OSError):

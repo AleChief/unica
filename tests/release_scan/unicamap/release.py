@@ -119,6 +119,7 @@ def get(version: str, cache: Path) -> Plugin:
     where = cache / f"unica-{version}"
     plugin = Plugin(where / "market" / "plugins" / "unica", where / "runtime", version)
     if (where / "ok").is_file():
+        prefetch(plugin)    # на готовом кэше это полсекунды и без сети: загрузчик сверяет SHA-256 файлов
         return plugin
     print(f"  скачиваю unica {version}", file=sys.stderr, flush=True)
     shutil.rmtree(where, ignore_errors=True)

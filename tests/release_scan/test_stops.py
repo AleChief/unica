@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import fnmatch
 import functools
 import io
 import json
@@ -24,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import scan  # noqa: E402
-from unicamap import cli, extras, finds, integrity, params, reads, release, report, selftest, server, static_rs, writes  # noqa: E402
+from unicamap import bench, cli, extras, finds, integrity, params, reads, release, report, selftest, server, static_rs, writes  # noqa: E402
 from unicamap.lab import Call, Lab, fields, label, norm, shape  # noqa: E402
 from unicamap.server import REFERENCE, Down, Server, clean_env, command, working  # noqa: E402
 from unicamap.truth import Dump  # noqa: E402
@@ -91,7 +92,7 @@ class Stops(unittest.TestCase):
         self.assertEqual(self.why(), {"a": "раньше проходила, а теперь пропущена", "b": "раньше проходила, а теперь не выполнилась"})
 
     def test_missing_engine_is_a_gap_not_a_stop(self) -> None:
-        for cause in ("no-engine", "no-task"):
+        for cause in ("no-engine", "no-boot", "no-task", "refused"):
             self.new["checks"][1].update(status="skip", cause=cause)
             self.assertEqual(self.why(), {}, cause)
         self.new["checks"][1]["cause"] = "no-engine"
@@ -112,6 +113,16 @@ class Stops(unittest.TestCase):
         for cid in ("a", "b"):
             self.drop(cid)
         self.assertEqual(set(self.why()), {"schema.t"})
+
+    def test_wider_type(self) -> None:
+        """Параметр стал принимать больше: прежние вызовы это не ломает."""
+        was, now = (r["schema"]["t"]["params"]["tz"] for r in (self.old, self.new))
+        many = {"type": "array", "items": {"type": "string"}}
+        for a, b, stop in (({"type": "integer"}, {"type": ["string", "integer"]}, False), ({"type": "string"}, {"anyOf": [many, {"type": "string"}, {"type": "null"}]}, False), ({"type": "integer"}, {"type": "number"}, False), ({"type": "string"}, {}, False),
+                           ({"type": ["string", "integer"]}, {"type": "integer"}, True), ({"type": "string"}, many, True), ({}, {"type": "string"}, True)):
+            with self.subTest(b):
+                was["type"], now["type"] = report.kind(a), report.kind(b)
+                self.assertEqual(bool(self.why()), stop)
 
     def test_type_and_required(self) -> None:
         self.new["schema"]["t"]["params"]["tz"]["type"] = "integer"
@@ -493,7 +504,7 @@ class Processes(unittest.TestCase):
             s.watch()
             seen = {3: "unica"}
             s.watch()
-            self.assertEqual(s.lost, ["демон 2 завершился сам"])
+            self.assertEqual(s.lost, ["демон 2 завершился сам, код неизвестен"])
             s.call("view", {})
             s.watch()
             with mock.patch.object(server, "busy", side_effect=[True, False]), mock.patch.object(server, "starved", return_value=True), mock.patch.object(server, "PAUSE", 0):
@@ -506,9 +517,34 @@ class Processes(unittest.TestCase):
             s.watch()
             seen = {5: "unica"}    # а новый демон упал
             s.watch()
-            self.assertEqual(s.lost[1:], ["демон 4 завершился сам"])
+            self.assertEqual(s.lost[1:], ["демон 4 завершился сам, код неизвестен"])
+            s.call("view", {})
+            s.watch()
+            seen = {}    # упал, и только потом новый не успел подняться: жалоба его не оправдывает
+            with mock.patch.object(server, "busy", side_effect=[True, False]), mock.patch.object(server, "starved", return_value=True), mock.patch.object(server, "PAUSE", 0):
+                s.ask("view", {})
+            s.watch()
+            self.assertEqual(s.lost[2:], ["демон 5 завершился сам, код неизвестен"])
         self.assertEqual(self.statuses()["server.daemon"], "fail")
         self.assertTrue(next(c for c in self.lab.checks if c["id"] == "server.daemon")["crash"])
+
+    def test_daemon_that_left_by_the_rules(self) -> None:
+        """Код 0 - демон остановился сам, не подтвердив запись квитанции. Любой другой код - падение."""
+        for code, lost in ((0, []), (1, ["код 1"]), (101, ["код 101"])):
+            with self.subTest(code), self.server(self.INIT + "    elif 'id' in m: say(m, {'structuredContent': {'ok': True}})\n") as s:
+                p = subprocess.Popen([sys.executable, "-c", f"input(); raise SystemExit({code})"], stdin=subprocess.PIPE)
+                with mock.patch.object(server, "daemons", side_effect=lambda home: {p.pid: "unica"} if s.exits.get(p.pid) is None or s.exits[p.pid].code() is None else {}):
+                    s.watch()
+                    s.call("view", {})
+                    s.watch()
+                    p.stdin.write(b"\n")
+                    p.stdin.close()    # не wait(): в Linux он забрал бы код вместо проверки
+                    end = time.monotonic() + 20
+                    while s.exits[p.pid].code() is None and time.monotonic() < end:
+                        time.sleep(0.05)
+                    s.watch()
+                self.assertEqual(([x.split(", ")[1] for x in s.lost], s.left), (lost, int(not code)))
+                p.wait(10)
 
     def test_only_own_daemon_is_stopped(self) -> None:
         """Номер из забытого файла мог достаться чужому процессу: чужую программу не трогаем."""
@@ -699,6 +735,65 @@ class Truth(unittest.TestCase):
         for seen, want in ((["а", "а", "б"], True), (["а"], False), (["а", "б", None], False), (["а", "б", ""], False), (["а", "б", "в"], False)):
             self.assertEqual(writes.covered(seen, {"а", "б"}, {"а", "б"}), want, seen)
 
+    def test_files_known_to_be_lost_do_not_hide_others(self) -> None:
+        """#2548: сейчас части объекта не находятся. Исправление - адрес владельца или части. Чужой адрес и новая пропажа видны отдельно."""
+        want, issue = finds.placed(self.main), next(k["checks"] for k in scan.known() if k["url"].endswith("/2548"))
+        lost = {x for x in want if any(fnmatch.fnmatchcase(f"resolve.file.{x}", p) for p in issue)}
+        self.assertEqual((len(want), len(lost)), (159, 17))
+
+        def ask(part: Any = None, more: str = "", right: str = "") -> tuple[set[str], str]:
+            def items(tool: str, args: dict) -> dict:
+                out = []
+                for x in (p[4:] for p in args.get("paths", ()) if p[4:] in want):
+                    at = right if right and x == more else want[x] + (part(x) if part and x in lost else "")
+                    p = at.split(":")[1].split(".")
+                    out.append({"code": "not_found"} if x in lost and not part or x == more and not right else {"at": at, "kind": p[-1 if len(p) % 2 else -2]})
+                return {"items": out}
+            got = self.ask(finds.resolve, [(self.main, "src/")], data=items)
+            return {i[13:] for i, s in got.items() if i.startswith("resolve.file.") and s == "fail"}, got["resolve.right"]
+        some = "Catalogs/Склады.xml"
+        self.assertEqual(ask(), (lost, "pass"))
+        self.assertEqual(ask(more=some), (lost | {some}, "pass"))
+        self.assertEqual(ask(more=some, right="main:Catalog.Договоры"), (lost, "fail"))
+        for part in (lambda x: "", lambda x: ".PredefinedItem" if "Predefined" in x else ".Right" if "Rights" in x else ""):
+            self.assertEqual(ask(part), (set(), "pass"))
+        self.assertEqual(ask(lambda x: ".Attribute.ИНН")[1], "fail")
+        with mock.patch.object(self.main, "objects", []):    # отказ на всю пачку - не «всё верно»
+            self.assertEqual({s for i, s in self.ask(finds.resolve, [(self.main, "src/")], ok=False).items() if i.startswith("resolve.file.")}, {"fail"})
+
+    def test_fixed_reading_is_right(self) -> None:
+        """Ответы после исправления описанных ошибок: #3736, #3738, #3805."""
+        whole = finds.mentions(self.main)["Catalog"]    # подписка на все справочники и реквизит с типом «любой справочник»
+        self.assertLessEqual({("main:EventSubscription.ПриЗаписиЛюбогоСправочника", "Source"), ("main:Catalog.ВсеТипы.Attribute.ЛюбойСправочник", "Type")}, whole)
+        self.assertIn(("main:Catalog.Контрагенты.PredefinedItem.РозничныйПокупатель", "PredefinedItem", "РозничныйПокупатель"), finds.walk(self.main))
+        self.assertEqual(reads.shown({"variants": [{"kind": "referenceFamily", "typeName": "CatalogRef"}]}), reads.variants(["cfg:CatalogRef"]))
+
+    def test_operation_may_refuse(self) -> None:
+        """#3806 и #3804: переименование с оставшимися ссылками вправе отказать, если назовёт место. Молчаливый отказ - по-прежнему поломка."""
+        s = next(x for x in writes.SCEN if x.op == "attribute.set" and x.may)
+        old = rep("1.0.0", *(check(f"w{x}") for x in ("", ".plan", ".exec", ".xml", ".undo")))
+        for say, want in (("is referenced by `main:Document.ЗаказПокупателя.Form.ФормаДокумента`", set()), ("not supported", {"w", "w.plan", "w.exec", "w.xml", "w.undo"})):
+            lab, stand = Lab([]), mock.Mock(was={}, plan=lambda *_, keep, r={"ok": False, "summary": say}: (Call("apply", {}, r), ""))
+            writes.scenario(lab, stand, "w", "main", "src/", s)
+            self.assertEqual(set(verdict({**rep("1.1.0"), "checks": [check("server.alive"), *lab.checks]}, old)[1]), want)
+
+    def test_neighbour_lost_in_writing(self) -> None:
+        """После записи сверяется всё, что было в файле: пропажа и чужая правка видны, названное в операции - нет."""
+        def job(op: str, title: str) -> Any:
+            return next(x for x in writes.SCEN if x.op == op and x.title.startswith(title))
+        path = "src/Catalogs/Контрагенты.xml"
+        was = (REFERENCE / "main/Catalogs/Контрагенты.xml").read_text(encoding="utf-8-sig")
+        command = re.search(r"\s*<Command uuid.*?</Command>", was, re.S)[0]
+        attribute = next(x[0] for x in re.finditer(r"\s*<Attribute uuid.*?</Attribute>", was, re.S) if "<Name>ИНН</Name>" in x[0])
+        title = attribute.replace("<v8:content>ИНН<", "<v8:content>Проверка<")
+        for s, now, want in ((job("attribute.set", "Синоним"), was.replace(attribute, title), 0), (job("attribute.set", "Синоним"), was.replace(attribute, title).replace(command, ""), 1), (job("attribute.set", "Синоним"), was.replace(attribute, title).replace("<Comment/>", "<Comment>x</Comment>", 1), 1),
+                             (job("attribute.set", "Смена типа"), was.replace(attribute, title), 1), (job("command.remove", "Команда"), was.replace(command, ""), 0), (job("command.remove", "Команда"), was.replace(command, "").replace(attribute, ""), 1), (job("attribute.add", "Реквизит справочника"), was.replace(command, ""), 1)):
+            with self.subTest(s.title, want=want):
+                self.assertNotEqual(now, was)
+                self.assertEqual(bool(writes.stray(s, {path: was.encode()}, {path: now.encode()})), bool(want))
+        code = "Процедура А()\n\tБ = 1;\nКонецПроцедуры\n\nПроцедура В()\n\tГ = 1;\nКонецПроцедуры\n"
+        self.assertEqual(bench.facts("a.bsl", code.encode()) - bench.facts("a.bsl", code.replace("\tГ = 1;\n", "").encode()), {"a.bsl:/[В] = \tГ = 1;|": 1})
+
     def test_hint_names_a_real_tool(self) -> None:
         for tool, want in (("unica.view", "pass"), ("", "fail"), (None, "fail"), ("unica.нет", "fail")):
             lab = Lab([])
@@ -816,7 +911,26 @@ class Answers(unittest.TestCase):
             spoil(o)
             yield name, bad
 
-    def test_any_damage_is_noticed(self) -> None:
+    def test_new_information_is_not_damage(self) -> None:
+        self.test_any_damage_is_noticed(news=True)
+
+    def places(self, answer: dict) -> Iterator[tuple[str, dict]]:
+        """Верный ответ с новым сведением: по полю сразу во все строки одного вида, как и бывает в новой версии."""
+        found: dict[str, list[tuple]] = {}
+
+        def go(v: Any, path: tuple) -> None:
+            if isinstance(v, dict):
+                found.setdefault(".".join("[]" if isinstance(x, int) else x for x in path), []).append(path)
+            for k, x in v.items() if isinstance(v, dict) else enumerate(v) if isinstance(v, list) else ():
+                go(x, (*path, k))
+        go(answer, ())
+        for name, paths in found.items():
+            new = copy.deepcopy(answer)
+            for p in paths:
+                functools.reduce(lambda o, k: o[k], p, new)["новое"] = "x"
+            yield name, new
+
+    def test_any_damage_is_noticed(self, news: bool = False) -> None:
         prices, half = self.part("CommonModule.Цены"), self.part("Catalog.Контрагенты", "CommonModule.Цены")
         mods = list(self.main.modules())
         self.main.modules = half.modules = lambda: iter(mods)    # эталон в этом тесте не меняется: читать его на каждую порчу незачем
@@ -832,9 +946,9 @@ class Answers(unittest.TestCase):
             self.assertEqual(set().union(*(used for _, used in good)), set(self.answers), "записан лишний ответ")
             missed = []
             for key, whole in self.answers.items():
-                for name, bad in self.spots(whole):
+                for name, bad in self.places(whole) if news else self.spots(whole):
                     self.answers[key] = bad
-                    if not self.FREE.search(name) and not any(s == "pass" and got.get(i) != "pass" for step, (was, used) in zip(steps, good) if key in used for got in [self.ask(step)[0]] for i, s in was.items()):
+                    if (news or not self.FREE.search(name)) and news == any(s == "pass" and got.get(i) != "pass" for step, (was, used) in zip(steps, good) if key in used for got in [self.ask(step)[0]] for i, s in was.items()):
                         missed.append(f"{key[:100]} {name}")
                 self.answers[key] = whole
         self.assertEqual(missed, [])
@@ -920,6 +1034,8 @@ class Files(unittest.TestCase):
         with mock.patch.object(cli, "command", run), mock.patch.object(cli, "clean_env", return_value={}), mock.patch.object(cli, "kill_daemon"):
             cli.run(lab, plugin, HERE)
         self.assertEqual([c["id"] for c in lab.checks if c["status"] == "fail"], ["cli.version"])
+        # у одного ядра загрузчика нет: его проверки пропущены, а не пропали
+        self.assertEqual({c["id"]: c["cause"] for c in lab.checks if c["status"] == "skip"}, dict.fromkeys(("cli.bootstrap.version", "cli.bootstrap.verify"), "no-boot"))
 
 
 if __name__ == "__main__":

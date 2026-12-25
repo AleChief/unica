@@ -71,8 +71,13 @@
     "url": "https://github.com/IngvarConsulting/unica/issues/2548",
     "title": "resolve: 28 % файлов выгрузки не относятся к объекту и получают not_found",
     "checks": [
-      "resolve.files",
-      "resolve.ext.files"
+      "resolve.file.*/Ext/Content.xml",
+      "resolve.file.*/Ext/Package.bin",
+      "resolve.file.*/Ext/Picture*",
+      "resolve.file.*/Ext/Predefined.xml",
+      "resolve.file.*/Ext/Rights.xml",
+      "resolve.file.*/Ext/Template.*",
+      "resolve.file.FilterCriteria/*/Ext/Form.xml"
     ]
   },
   {
@@ -111,14 +116,15 @@
     "url": "https://github.com/itrous/bsl-analyzer",
     "title": "Ошибка движка bsl-analyzer: параметр с именем общего модуля принят за модуль",
     "checks": [
-      "graph.*.extra"
+      "graph.*.local"
     ]
   },
   {
     "url": "https://github.com/IngvarConsulting/unica/issues/3738",
     "title": "search (names): предопределённые элементы не находятся по имени, а пустой ответ помечен полным",
     "checks": [
-      "search.names.*"
+      "search.names.[A-Z]*",
+      "search.names.q.Розничная_цена"
     ]
   }
 ]

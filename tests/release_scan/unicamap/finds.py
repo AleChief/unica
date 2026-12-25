@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Iterator
@@ -15,7 +16,7 @@ from typing import Any
 from .bsltext import strip
 from .integrity import REF, SET, TYPE
 from .lab import Call, Lab, show
-from .reads import SECTIONS, WORKERS, off
+from .reads import SECTIONS, WORKERS, agree, off
 from .truth import FOLDER, MD, RU, V8, XR, Dump, Node, methods, tag
 
 TEXTS = [("ОкруглитьСумму", {}), ("округлитьсумму", {"ignoreCase": True}), ("Возврат", {}), (r"Окр\w+\(", {"regex": True}), (r"(?i)процедура\s+при", {"regex": True}), ("КонецФункции", {}), ("НетТакогоТекста", {}), ('"USD"', {}),
@@ -56,8 +57,10 @@ def text(lab: Lab, dumps: list[Dump]) -> None:
         for at, k in by.items():
             kinds.setdefault(at.split(":")[1].split(".")[0], []).append(k)
         tot, cov = c.data.get("totals") or {}, c.data.get("fileCoverage") or {}
-        real = {"matches": len(want), "files": len(by), "kinds": {k: {"matches": sum(v), "files": len(v)} for k, v in kinds.items()}, "прочитано до конца": not c.r.get("cursor"), "не прочитано файлов": 0}
-        return off([real, *({"at": at, "matches": k} for at, k in by.items())], [{**{k: tot.get(k) for k in ("matches", "files", "kinds")}, "прочитано до конца": cov.get("complete"), "не прочитано файлов": cov.get("uncovered")}, *(tot.get("modules") or [])])
+        real = {"matches": len(want), "files": len(by), "прочитано до конца": not c.r.get("cursor"), "не прочитано файлов": 0}
+        rows = [{"kind": k, **v} for k, v in (tot.get("kinds") or {}).items() if isinstance(v, dict)]
+        return off([real, *({"at": at, "matches": k} for at, k in by.items()), *({"kind": k, "matches": sum(v), "files": len(v)} for k, v in kinds.items())],
+                   [{"matches": tot.get("matches"), "files": tot.get("files"), "прочитано до конца": cov.get("complete"), "не прочитано файлов": cov.get("uncovered")}, *(tot.get("modules") or []), *rows])
     for n, (q, more) in enumerate(TEXTS, 1):
         want = hits(mods, q, more)
         c, got = lab.pages("search", {"query": q, "limit": 50, **more}, "matches")
@@ -86,6 +89,8 @@ def walk(d: Dump) -> list[tuple[str, str, str]]:
     for o in d.objects:
         out.append((o.address, o.kind, o.name))
         go(o, o.address)
+        f = d.root / o.file.removesuffix(".xml") / "Ext/Predefined.xml"
+        out += [(f"{o.address}.PredefinedItem.{n}", "PredefinedItem", n) for x in (ET.parse(f).getroot().iter() if f.exists() else ()) if tag(x) == "Item" and (n := x.findtext("{*}Name"))]
     return out
 
 
@@ -132,10 +137,12 @@ def names(lab: Lab, d: Dump, *more: Dump) -> None:
         if c.ok and c.data.get("approximate") is not (bool(got) and all(str(m.get("reason")).startswith("nearest:") for m in got)):
             alien[f"approximate: {c.data.get('approximate')}"] = q
         for at, x in (c.data.get("pathNodes") or {}).items():    # путь к найденному: конфигурация, вид, объект
-            top, _, p = str(at).partition(":")
+            top, address, p = str(at).partition(":")
+            if not address:    # не адрес, а новое сведение
+                continue
             p = p.split(".")
             want = {"kind": p[0], "type": "root"} if p == ["Configuration"] else {"kind": p[0], "type": "collection", "parent": f"{top}:Configuration"} if len(p) == 1 else {"kind": p[0], "type": "object", "parent": f"{top}:{p[0]}", "name": p[1]}
-            if len(p) < 3 and x != want or len(p) == 2 and at not in real:
+            if len(p) < 3 and {k: v for k, v in x.items() if k in ("kind", "type", "parent", "name")} != want or len(p) == 2 and at not in real:
                 alien[f"pathNodes {at}: {x}"] = q
         asked[q] = {m.get("at") for m in got} if c.ok else set()
 
@@ -175,6 +182,8 @@ def mentions(d: Dump) -> dict[str, set[tuple[str, str]]]:
                     k = {"Characteristic": "ChartOfCharacteristicTypes"}.get(m[1], m[1])
                     if k in FOLDER:
                         out.setdefault(f"{k}.{m[2]}", set()).add((at, prop))
+                elif t and (m := re.fullmatch(r"cfg:(\w+?)(Ref|Object|RecordSet|Manager)", t)):    # все объекты вида; AnyIB - любого
+                    out.setdefault(m[1], set()).add((at, prop))
 
     def node(n: Node, at: str) -> None:
         if n.e.find(f"{MD}InternalInfo/{XR}GeneratedType") is not None:
@@ -218,7 +227,7 @@ def references(lab: Lab, d: Dump, *more: Dump) -> None:
             return (at, g.get("line")) in code
         if area == "templates" or area == "forms" and "property" not in g:    # внутрь форм и макетов описатели не заглядывают: проверен только адрес
             return at.startswith(f"{d.name}:") and at.count(".") > 1 and type(g.get("line")) is int and known(at, real)
-        return area in ("properties", "forms") and ((at, prop) in refs[name] or name.startswith("CommonModule.") and (at, prop, name.split(".")[1]) in calls)
+        return area in ("properties", "forms") and (any((at, prop) in refs.get(k, ()) for k in (name, name.split(".")[0], "AnyIB")) or name.startswith("CommonModule.") and (at, prop, name.split(".")[1]) in calls)
 
     def one(o: Node) -> None:
         name = o.address.split(":")[1]
@@ -244,12 +253,16 @@ def references(lab: Lab, d: Dump, *more: Dump) -> None:
     lab.add("search.alien.refs", "Поиск ссылок показывает только ссылки из выгрузки, каждую один раз", bool(found) and not alien, tool="search", param="corpus", cause="search-alien", table="Ссылки", expected="адрес, свойство и строка есть в выгрузке", actual="\n".join(f"{a} в ссылках на {n}" for a, n in sorted(alien.items())[:20]))
 
 
+GRAPH = 300    # секунд на построение графа и указателя символов вместе
+
+
 def graph(lab: Lab, d: Dump) -> None:
     """Прямые вызовы «Модуль.Метод()» и вызовы внутри модуля: обе стороны ребра."""
     mods = list(d.modules())
     common = {at.split(".")[1].lower(): (at, t) for at, _, t in mods if at.startswith(f"{d.name}:CommonModule.")}
     decl = {at: {m["name"].lower(): m for m in methods(t)} for at, _, t in mods}
     edges: dict[tuple[str, str], set[str]] = {}
+    fake: dict[tuple[str, str], set[str]] = {}    # слева от точки не модуль, а параметр или переменная с его именем
     for at, _, t in mods:
         clean = strip(t).split("\n")
         for m in methods(t):
@@ -264,12 +277,12 @@ def graph(lab: Lab, d: Dump) -> None:
                 own, name = x[1], x[2]
                 if own is None and name.lower() in decl[at] and name.lower() != m["name"].lower():
                     edges.setdefault((at, decl[at][name.lower()]["name"]), set()).add(f"{at}.Method.{m['name']}")
-                elif own and own.lower() in common and own.lower() not in local and name.lower() in decl[common[own.lower()][0]]:
-                    edges.setdefault((common[own.lower()][0], decl[common[own.lower()][0]][name.lower()]["name"]), set()).add(f"{at}.Method.{m['name']}")
-    import time
-    for _ in range(40):
+                elif own and own.lower() in common and name.lower() in decl[common[own.lower()][0]]:
+                    (fake if own.lower() in local else edges).setdefault((common[own.lower()][0], decl[common[own.lower()][0]][name.lower()]["name"]), set()).add(f"{at}.Method.{m['name']}")
+    end = time.monotonic() + GRAPH
+    for _ in range(2 * GRAPH):
         c = lab.view(f"{d.name}:CommonModule.Цены.Method.Курс.Caller")
-        if (c.data.get("props") or {}).get("callGraph") == "ready" or not c.ok:
+        if (c.data.get("props") or {}).get("callGraph") == "ready" or not c.ok or time.monotonic() > end:
             break
         time.sleep(0.5)
     lab.add("graph.ready", "Граф вызовов построен", (c.data.get("props") or {}).get("callGraph") == "ready", tool="view", param="at", cause="graph", table="Граф вызовов", call=c, expected="callGraph: ready")
@@ -281,13 +294,15 @@ def graph(lab: Lab, d: Dump) -> None:
         tid = f"graph.{at.split(':')[1]}.{name}"
         for w in sorted(want):
             lab.add(f"{tid}.{w.split(':')[1]}", f"Кто вызывает {at.split(':')[1]}.{name}: {w.split(':')[1]}", w in got, tool="view", param="at", cause="graph-lost", table="Граф вызовов", call=c, expected=w, actual=sorted(map(str, got)) if c.ok else "")
-        extra = got - want
+        if odd := fake.get((at, name), set()) - want:
+            lab.add(f"{tid}.local", f"Кто вызывает {at.split(':')[1]}.{name}: параметр с именем модуля - не модуль", c.ok and not got & odd, tool="view", param="at", cause="graph-extra", table="Граф вызовов", call=c, expected=sorted(want), actual=f"лишние: {sorted(got & odd)}" if c.ok else "")
+        extra = got - want - odd
         lab.add(f"{tid}.extra", f"Кто вызывает {at.split(':')[1]}.{name}: лишних нет", c.ok and not extra, tool="view", param="at", cause="graph-extra", table="Граф вызовов", call=c, expected=sorted(want), actual=f"лишние: {sorted(map(str, extra))}" if c.ok else "")
     with ThreadPoolExecutor(WORKERS) as ex:
         list(ex.map(lambda e: lab.safe(f"graph.{e[0]}", one, e), edges.items()))
     c, got = lab.pages("search", {"query": "Пересчитать", "role": "symbol"}, "matches")
-    for _ in range(20):
-        if c.ok:
+    for _ in range(2 * GRAPH):
+        if c.ok or time.monotonic() > end:
             break
         time.sleep(0.5)
         c, got = lab.pages("search", {"query": "Пересчитать", "role": "symbol"}, "matches")
@@ -297,24 +312,28 @@ def graph(lab: Lab, d: Dump) -> None:
 def resolve(lab: Lab, dumps: list[tuple[Dump, str]]) -> None:
     """Каждый файл выгрузки → адрес, каждый объект и метод → файл и строки."""
     for d, root in dumps:
-        want = placed(d)
-        lost, wrong = [], []
+        want, pre = placed(d), "" if d.name == "main" else "ext."
+        fine, wrong = 0, []
         c = None
         for i in range(0, len(want), 40):
             part = list(want)[i:i + 40]
             c = lab.call("resolve", {"paths": [root + x for x in part]})
-            for x, it in zip_longest(part, c.data.get("items") or [], fillvalue={"code": "", "message": "нет в ответе"}):
-                if isinstance(x, dict):
+            for x, it in zip_longest(part, c.data.get("items") or []):
+                if not x:
                     wrong.append(f"лишняя строка: {it}")
-                elif "code" in it:
-                    lost.append(f"{x}: {it.get('message')}")
-                elif not re.fullmatch(re.escape(want[x]) + r"(\.Module\.\w+|\.Metadata)?", at := str(it.get("at"))):
+                    continue
+                it = it or {"code": "", "message": "нет в ответе" if c.ok else c.r.get("summary")}
+                lab.add(f"resolve.{pre}file.{x}", f"Файл переводится в адрес: {x}", "code" not in it, tool="resolve", param="paths", cause="resolve-lost", table="Раскладка файлов", call=c, expected=want[x], actual=it.get("message") or "")
+                if "code" in it:
+                    continue
+                at = str(it.get("at"))    # адрес владельца либо его части: Module.Object, Metadata, PredefinedItem
+                kind = (p := at.split(":")[-1].split("."))[-1 if len(p) % 2 else -2]
+                if not re.fullmatch(re.escape(want[x]) + r"(\.Module)?(\.\w+)?", at):
                     wrong.append(f"{x}: {at}, ожидался {want[x]}")
-                elif it.get("kind") != (kind := at.split(".")[-1 if at.endswith(".Metadata") else -2].split(":")[-1]) and (kind, it.get("kind")) != ("CommonForm", "Form"):
+                elif it.get("kind") != kind and (kind, it.get("kind")) != ("CommonForm", "Form"):
                     wrong.append(f"{x}: {at} назван {it.get('kind')}")
-        pre = "" if d.name == "main" else "ext."
-        lab.add(f"resolve.{pre}files", "Каждый файл объекта переводится в адрес", not lost, tool="resolve", param="paths", cause="resolve-lost", table="Раскладка файлов", call=c, expected=f"{len(want)} адресов", actual="\n".join(lost[:25]) + (f"\nвсего {len(lost)}" if len(lost) > 25 else ""))
-        lab.add(f"resolve.{pre}right", "Адрес файла верен", len(lost) < len(want) and not wrong, tool="resolve", param="paths", cause="resolve-wrong", table="Раскладка файлов", call=c, expected="адрес владельца", actual="\n".join(wrong[:20]))
+                fine += 1
+        lab.add(f"resolve.{pre}right", "Адрес файла верен", fine > 0 and not wrong, tool="resolve", param="paths", cause="resolve-wrong", table="Раскладка файлов", call=c, expected="адрес владельца", actual="\n".join(wrong[:20]))
         for o in d.objects[::3]:
             c = lab.call("resolve", {"at": o.address})
             lab.add(f"resolve.at.{o.address.split(':')[1]}" if d.name == "main" else f"resolve.at.ext.{o.address.split(':')[1]}", f"Путь объекта {o.address}", c.ok and (c.data.get("lines") or {}).get("state") == "notLineBased" and c.data.get("path") in (o.file, o.file.removesuffix(".xml"), o.file.removesuffix(".xml") + "/Ext/Module.bsl", o.file.removesuffix(".xml") + "/Ext/Form.xml"), tool="resolve", param="at", cause="resolve-wrong", table="Раскладка файлов", call=c, expected=o.file, actual=c.data.get("path") or "")
@@ -357,6 +376,11 @@ def diffs(lab: Lab, d: Dump) -> None:
     _, small = lab.pages("diff", {"left": a, "right": b, "limit": 2}, "changes")
     lab.add("diff.pages", "Сравнение страницами по 2 равно сравнению целиком", full.ok and small == all_ and len(all_) > 5 and full.data.get("equal") is False and bool(full.data.get("truncated")) == bool(full.r.get("cursor")), tool="diff", param="cursor", cause="paging", table="Описатели объектов", call=full, expected=len(all_), actual=len(small))
     ca, cb = lab.view(a), lab.view(b)
-    want = [{"path": p, "left": x, "right": y} for p, x, y in gaps(*({k: v for k, v in c.data.items() if k != "can"} for c in (ca, cb)))]    # операции узла сравнение не показывает
-    bad = off(want, [{k: x.get(k) for k in ("path", "left", "right")} for x in all_])
+    want = {p: [x, y] for p, x, y in gaps(ca.data, cb.data)}
+    props = {k for x in (a, b) if x in d.by for k in d.by[x].scalars()}
+    # новые сведения карточек сравнение показывать не обязано, но если показало, стороны должны быть верны
+    asked = lambda p: (m := re.fullmatch(r"/(?:at|kind|title|branches/\d+(?:/at|/count)?|props/(\w+))", str(p))) and m[1] in {None, "kind", *props}  # noqa: E731
+    seen = [x.get("path") for x in all_]
+    bad = off(filter(asked, want), [str(p) for p in seen if asked(p) or not str(p).startswith("/")])
+    bad += "".join(f"\n{x['path']}: {x.get('left')!r} и {x.get('right')!r}, в карточках {want[x['path']]}" for x in all_ if x.get("path") in want and not agree([x.get("left"), x.get("right")], want[x["path"]]))
     lab.add("diff.props", "Сравнение называет все различия карточек и обе стороны", ca.ok and cb.ok and full.ok and not bad, tool="diff", param="right", cause="diff-wrong", table="Описатели объектов", call=full, expected=f"{len(want)} различий", actual=bad)

@@ -69,7 +69,7 @@ def scan(plugin: release.Plugin, source: Path | None, version: str, keep: bool, 
 
     def done() -> dict:
         apart = [] if plugin.runner else ["run "]    # без v8-runner словарь операций запуска короче
-        return report.build(lab, static, version, time.monotonic() - started, quick=quick, scanner=edition(), apart=apart, repeated=lab.repeated)
+        return report.build(lab, static, version, time.monotonic() - started, quick=quick, scanner=edition(), apart=apart, repeated=lab.repeated, left=lab.left)
 
     def ready(ok: bool, actual: str = "") -> None:
         lab.add("server.start", "Сервер запускается", ok, tool="view", area="contract", sev="crit", cause="server-down", expected="ответ на initialize и список инструментов", actual=actual)

@@ -75,15 +75,30 @@ def shown(t: Any) -> list[str] | None:
         return None
     out = []
     for v in t["variants"]:
-        out.append(v.get("metadataPath") or v.get("definedType") or v.get("characteristic") or v.get("name") or v["kind"])
+        path = v.get("metadataPath")
+        out.append(path.replace(".", "Object.", 1) if path and v.get("kind") == "object" else path or v.get("definedType") or v.get("characteristic") or v.get("typeName") or v.get("name") or v["kind"])
     return sorted(out)
 
 
 def off(want: Iterable[Any], got: Iterable[Any]) -> str:
-    """Чем ответ отличается от правды, построчно: чего нет, что лишнее, что повторено. Порядок строк не важен."""
-    w, g = (Counter(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, sort_keys=True) for x in y) for y in (want, got))
+    """Чем ответ отличается от правды, построчно: чего нет, что лишнее, что повторено. Порядок строк не важен.
+
+    Поля, которых эталон не знает, пропускаются: новое сведение в верном ответе - не ошибка."""
+    want = list(want)
+    keys = {k for x in want if isinstance(x, dict) for k in x}
+    row = lambda x: x if isinstance(x, str) else json.dumps({k: v for k, v in x.items() if k in keys} if keys and isinstance(x, dict) else x, ensure_ascii=False, sort_keys=True)  # noqa: E731
+    w, g = Counter(map(row, want)), Counter(map(row, got))
     lost, more = sorted((w - g).elements()), sorted((g - w).elements())
     return "\n".join([*(f"нет: {x}" for x in lost[:6]), *(f"лишнее: {x}" for x in more[:6])]) + (f"\nвсего нет {len(lost)}, лишних {len(more)}" if len(lost) > 6 or len(more) > 6 else "")
+
+
+def agree(a: Any, b: Any) -> bool:
+    """Две записи об одном не противоречат друг другу. Поле, которое есть только в одной из них, - не ошибка."""
+    if isinstance(a, dict) and isinstance(b, dict):
+        return all(agree(a[k], b[k]) for k in a.keys() & b.keys())
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(map(agree, a, b))
+    return a == b
 
 
 # сколько модулей платформа допускает у объекта: ветвь Module считает возможные, а не записанные
@@ -145,15 +160,16 @@ def content(d: Dump, o: Node) -> tuple[dict[str, Any], dict[str, int]]:
     return {}, {}
 
 
-def branches(n: Node, at: str, c: Call, more: dict[str, int], known: Iterable[str] = ()) -> list[str]:
-    """Чем ветви карточки расходятся с выгрузкой. known - число узлов в них сверяет отдельная проверка."""
+def branches(n: Node, at: str, c: Call, more: dict[str, int], known: Iterable[str] = (), below: int | None = None) -> list[str]:
+    """Чем ветви карточки расходятся с выгрузкой. known - число узлов в них сверяет отдельная проверка.
+    below - сколько связей у подсистемы вместе со вложенными: считать можно и так."""
     rows = c.data.get("branches") or []
     want = {**dict.fromkeys(SECTIONS.values() if n.kind != "CommonForm" else (), 0), **Counter(SECTIONS.get(x.kind, x.kind) for x in n.children()), "Module": SLOTS.get(n.kind, 0), **more}
     seen = Counter(str(b.get("at")).removeprefix(at + ".") for b in rows)
     out = [f"{at}: чужая ветвь {b}" for b in rows if not re.fullmatch(re.escape(at) + r"\.\w+", str(b.get("at"))) or type(b.get("count", 0)) not in (int, type(None))]
     out += [f"{at}: ветвь {k} повторена" for k, x in seen.items() if x > 1]
     out += [f"{at}: нет ветви {k}, а узлов {x}" for k, x in want.items() if x and not seen[k] and (n.kind, k) not in UNLISTED]
-    out += [f"{at}: в ветви {k} узлов {want[k]}, показано {b['count']}" for b in rows if (k := str(b.get("at")).split(".")[-1]) in want and k not in known and b.get("count") not in (None, want[k])]
+    out += [f"{at}: в ветви {k} узлов {want[k]}, показано {b['count']}" for b in rows if (k := str(b.get("at")).split(".")[-1]) in want and k not in known and b.get("count") not in (None, want[k], below if k == "Relation" else None)]
     ops = Counter(str(x.get("op")) for x in c.data.get("can") or [])
     return out + [f"{at}: операция {k} показана {x} раз" for k, x in ops.items() if x > 1 or not re.fullmatch(r"\w+(\.\w+)+", k)] + ([] if titled(n, c.data.get("title")) else [f"{at}: заголовок {c.data.get('title')!r}"])
 
@@ -191,6 +207,8 @@ def objects(lab: Lab, d: Dump) -> None:
                 absent += [name] if want not in ("", None) else []
             elif odd := [x for x in [got[key], *(x for k, x in spread(c.data.get("props")) if k == key)] if x is None and want not in ("", None) or not same(want, x)]:
                 wrong.append(f"{name}: в выгрузке {want!r}, в ответе {odd[0]!r}")
+        if o.prop("Type") is not None and (seen := shown(got.get("type"))) not in (None, want := variants(types(o.prop("Type")))):    # константа, определяемый тип, параметр сеанса
+            wrong.append(f"Type: в выгрузке {want}, в ответе {seen}")
         if d.name != "main":    # объект расширения: чей он и что расширяет
             own = o.props.findtext(f"{MD}ExtendedConfigurationObject")
             real = {"belonging": "borrowed", "parentid": own, "parentstatus": "resolved", "extends": f"main:{o.kind}.{o.name}", "overridescount": len([x for x in str(got.get("overrides") or "").split(", ") if x])} if own else {"belonging": "own", "extends": None, "parentid": None}
@@ -217,7 +235,9 @@ def objects(lab: Lab, d: Dump) -> None:
             more["Relation"] = len(types(o.prop("Source"))) + 1
         elif o.kind not in ("CommonAttribute", "FunctionalOption", "FilterCriterion"):    # у них состав показан свойством
             more["Relation"] = len(related(d, o))
-        stray.extend(branches(o, o.address, c, more, [SECTIONS.get(k, k) for k in kids]))
+        tree = [d.root / o.file, *(d.root / o.file).with_suffix("").rglob("*.xml")] if o.kind == "Subsystem" else []
+        below = {(x.text or "").strip() for p in tree if "Ext" not in p.parts for x in ET.parse(p).getroot().iterfind(f"*/{MD}Properties/{MD}Content/*")}
+        stray.extend(branches(o, o.address, c, more, [SECTIONS.get(k, k) for k in kids], len(below) if tree else None))
 
     with ThreadPoolExecutor(WORKERS) as pool:
         for _ in pool.map(lambda k: lab.safe(f"{pre}list.{k}", kind, k), dict.fromkeys(k for k, _ in d.order)):
@@ -246,10 +266,10 @@ def branch(lab: Lab, pre: str, o: Node, k: str, nodes: list[Node], counts: dict[
         c = part(lab, f"{tid}.{n.name}", n, i)
         if c.ok:
             stray.extend(branches(n, i["at"], c, {}))
-            stray.extend(f"{i['at']}: ветви в списке {i['branches']}, в карточке {c.data.get('branches')}" for _ in "1" if i.get("branches", c.data.get("branches")) != c.data.get("branches"))
+            stray.extend(f"{i['at']}: ветви в списке {i['branches']}, в карточке {c.data.get('branches')}" for _ in "1" if not agree(i.get("branches", c.data.get("branches")), c.data.get("branches")))
             card, got = c.data.get("props") or {}, deep(c.data.get("props"))
             stray.extend(f"{i['at']}: {x} {got[x.lower()]!r}, в выгрузке {v!r}" for x, v in n.scalars().items() if x not in ("Name", "Synonym", "FillValue") and x.lower() in got and not same(v, got[x.lower()]))
-            stray.extend(f"{i['at']}: {x} в списке {v!r}, в карточке {card[x]!r}" for x, v in (i.get("props") or {}).items() if x in card and card[x] != v)
+            stray.extend(f"{i['at']}: {x} в списке {v!r}, в карточке {card[x]!r}" for x, v in (i.get("props") or {}).items() if x in card and not agree(v, card[x]))
 
 
 def part(lab: Lab, tid: str, n: Node, listed: dict[str, Any]) -> Call:
@@ -289,8 +309,10 @@ def modules(lab: Lab, d: Dump) -> None:
             code = re.sub(r"\s", "", re.sub(r"(?i)^\s*(Асинх|Async)\s+", "", "\n".join(lines[w["line"]:w["last"] + 1])))
             say = "\n".join(re.sub(r"^\s*// ?", "", x) for x in lines[top:w["line"]] if re.match(r"\s*//", x))
             inside = [x[1] or "" for x in re.finditer(r"(?im)^\s*#(?:(?:Область|Region)\s+(\w+)|КонецОбласти|EndRegion)", "\n".join(lines[:w["line"]]))]
-            tail, link = i.get("branches") or [], {"at": f"{at}.Method.{w['name']}.Binding", **({"count": len(p["handles"])} if p.get("handles") else {})}    # Binding бывает и у метода без событий: когда именно, эталон не говорит
-            facts = {"область": (AREAS.get(inside[-1]) if inside else None, p.get("area")), "ветви": ([{"at": f"{at}.Method.{w['name']}.Body", "count": w["last"] - top + 1}], tail[:1] if tail[1:] in ([], [link]) else tail), "адрес": (f"{at}.Method.{w['name']}", i.get("at")), "узел": ("Method", i.get("kind")), "первая строка": (top + 1, p.get("line")), "колонка имени": (lines[w["line"]].find(w["name"]) + 1, p.get("nameColumn")), "описание": (say.strip(), str(p.get("doc") or "").strip()),
+            seen = [(str(b.get("at") or "").removeprefix(f"{at}.Method.{w['name']}."), b.get("count")) for b in i.get("branches") or []]
+            real = {"Body": w["last"] - top + 1, "Binding": len(p.get("handles") or []) or None}    # Binding бывает и у метода без событий: когда именно, эталон не говорит
+            odd = [x for n, x in enumerate(seen) if not re.fullmatch(r"\w+", x[0]) or real.get(*x) != x[1] or x[0] in dict(seen[:n])] + ([] if "Body" in dict(seen) else ["нет Body"])
+            facts = {"область": (AREAS.get(inside[-1]) if inside else None, p.get("area")), "ветви": ([], odd), "адрес": (f"{at}.Method.{w['name']}", i.get("at")), "узел": ("Method", i.get("kind")), "первая строка": (top + 1, p.get("line")), "колонка имени": (lines[w["line"]].find(w["name"]) + 1, p.get("nameColumn")), "описание": (say.strip(), str(p.get("doc") or "").strip()),
                      "сигнатура": (True, bool(sig) and code.startswith(re.sub(r"\s", "", sig))), "экспорт": (w["export"], bool(p.get("export"))), "вид": (w["kind"], p.get("methodKind")), "строка имени": (w["line"] + 1, p.get("declarationLine")), "последняя строка": (w["last"] + 1, p.get("endLine")),
                      "параметры": (w["params"], [re.sub(r"(?i)^\s*(Знач|Val)\s+", "", x).split("=")[0].strip() for x in split(sig)])}
             wrong += [f"{w['name']}: {k} - в файле {a!r}, в ответе {b!r}" for k, (a, b) in facts.items() if a != b]

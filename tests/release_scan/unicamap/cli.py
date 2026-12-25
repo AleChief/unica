@@ -26,7 +26,10 @@ def run(lab: Lab, plugin: Plugin, box: Path) -> None:
         add("unknown", "Неизвестная команда названа, код возврата не 0", r.returncode not in (0, None) and "нет-такой" in r.stderr, r, "код отказа и имя команды в stderr")
         r = command([core, "--print-core-identity"], env, ws)
         add("identity", "unica --print-core-identity: отпечаток ядра", r.returncode == 0 and bool(re.fullmatch(r"[0-9a-f]{64}\s*", r.stdout)), r, "64 шестнадцатеричных знака")
-        if not plugin.root.is_file():
+        if plugin.root.is_file():
+            for x in ("version", "verify"):
+                lab.add(f"cli.bootstrap.{x}", f"unica-bootstrap: {x}", None, tool="", area="contract", cause="no-boot", table="Командная строка", expected="упакованный плагин", actual="проверяется одно ядро, загрузчика рядом нет")
+        else:
             boot = str(plugin.bootstrap)
             r = command([boot, "--version"], env, ws)
             add("bootstrap.version", "unica-bootstrap --version: тот же номер, что у ядра", r.returncode == 0 and bool(number) and number[1] in r.stdout, r, f"номер версии {number[1] if number else ''}")

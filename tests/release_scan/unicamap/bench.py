@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import queue
+import re
 import xml.etree.ElementTree as ET
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from .lab import Call, Lab
 from .release import Plugin
 from .server import lay, restore, snapshot
+from .truth import methods
 
 
 class Bench:
@@ -87,3 +90,31 @@ def flat(e: ET.Element | None, at: str = "") -> dict[str, str]:
 def delta(a: bytes | None, b: bytes | None) -> dict[str, tuple[str | None, str | None]]:
     x, y = flat(tree(a)), flat(tree(b))
     return {k: (x.get(k), y.get(k)) for k in sorted(x.keys() | y.keys()) if x.get(k) != y.get(k)}
+
+
+def facts(path: str, data: bytes | None) -> Counter[str]:
+    """Всё, что сказано в файле, строками «файл:/путь = значение». Порядок и номера не важны: соседи различаются именем и значением."""
+    out: Counter[str] = Counter()
+
+    def go(e: ET.Element, at: str) -> None:
+        for k in e:
+            inside = [x for p in (k.find("{*}Properties"), k) if p is not None for x in p]
+            name = k.get("name") or next((x.text for x in inside if x.tag.rsplit("}", 1)[-1] in ("Name", "name", "dataPath")), "") if not k.tag.endswith("}Properties") else ""
+            here, own = f"{at}/{k.tag.rsplit('}', 1)[-1]}" + (f"[{name}]" if name else ""), " ".join(f"{a.rsplit('}', 1)[-1]}={v}" for a, v in sorted(k.attrib.items()))
+            if own or not len(k):
+                out[f"{path}:{here} = {(k.text or '').strip()}|{own}"] += 1
+            go(k, here)
+    if (root := tree(data)) is not None:
+        go(root, "")
+    elif data and path.endswith(".bsl"):    # строка принадлежит своему методу, как и комментарий с директивой над ним
+        text = data.decode("utf-8-sig", "replace").replace("\r", "")
+        rows, whose = text.split("\n"), {}
+        for m in methods(text):
+            top = m["line"]
+            while top and re.match(r"\s*(//|&)", rows[top - 1]):
+                top -= 1
+            whose |= dict.fromkeys(range(top, m["last"] + 1), m["name"])
+        out.update(f"{path}:/[{whose.get(n, '')}] = {x}|" for n, x in enumerate(rows) if x.strip())
+    elif data:
+        out[f"{path}: = {hash(data)}|"] += 1
+    return out

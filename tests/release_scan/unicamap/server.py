@@ -23,7 +23,7 @@ WIN = os.name == "nt"
 # Что серверу нужно от системы. Остальное окружение пользователя не передаётся: ядро и движки уже скачаны.
 SYSTEM = ("PATH", "SystemRoot", "SYSTEMDRIVE", "windir", "ProgramData", "ProgramFiles", "PATHEXT", "COMSPEC", "USERNAME", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS")
 SLOW = "время прогона вышло, сервер отвечает слишком долго"
-IDLE = 3_600_000    # мс, больше unica не принимает: демон, который пропал сам раньше, упал
+IDLE = 3_600_000    # мс, больше unica не принимает: сам от безделья демон за прогон не уходит
 
 
 def clean_env(home: Path, plugin: Plugin, workspace: Path) -> dict[str, str]:
@@ -81,6 +81,36 @@ def image(pid: int) -> str:
         return name.value if k.QueryFullProcessImageNameW(h, 0, name, ctypes.byref(size)) else "?"
     finally:
         k.CloseHandle(h)
+
+
+class Exit:
+    """Чем кончил чужой процесс. В Windows его код виден, пока открыт дескриптор; в Linux - пока родитель не забрал его сам."""
+
+    def __init__(self, pid: int):
+        self.pid, self.handle = pid, None
+        if WIN:
+            import ctypes
+            from ctypes import wintypes
+            self.k = ctypes.WinDLL("kernel32")
+            self.k.OpenProcess.restype, self.k.OpenProcess.argtypes = wintypes.HANDLE, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            self.k.GetExitCodeProcess.argtypes, self.k.CloseHandle.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)), (wintypes.HANDLE,)
+            self.handle = self.k.OpenProcess(0x1000, False, pid)
+
+    def code(self) -> int | None:
+        """Код выхода. None - узнать нельзя либо процесс ещё жив."""
+        if self.handle:
+            from ctypes import byref, wintypes
+            code = wintypes.DWORD()
+            return code.value if self.k.GetExitCodeProcess(self.handle, byref(code)) and code.value != 259 else None
+        with contextlib.suppress(OSError, ValueError, IndexError):    # Z - завершился, но не забран: последнее поле - его код в виде waitpid
+            state, *rest = Path(f"/proc/{self.pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()
+            return os.waitstatus_to_exitcode(int(rest[-1])) if state == "Z" else None
+        return None
+
+    def close(self) -> None:
+        if self.handle:
+            self.k.CloseHandle(self.handle)
+            self.handle = None
 
 
 def _family(pid: int) -> list[int]:
@@ -222,9 +252,11 @@ class Server:
         self.junk: list[str] = []
         self.answers = 0
         self.daemons: dict[int, int] = {}    # свои демоны и сколько ответов было, когда их увидели
-        self.lost: list[str] = []    # демоны, которые пропали сами
+        self.exits: dict[int, Exit] = {}    # и чем они кончили
+        self.lost: list[str] = []    # демоны, которые упали
+        self.left = 0    # сколько демонов остановилось самих по своим правилам
         self.repeated = 0    # сколько раз сервер просил повторить вызов
-        self.starved: set[int] = set()    # демоны, при которых не хватало времени: такой останавливается сам, иногда и не сразу
+        self.starved: set[int] = set()    # живые демоны, при которых не хватило времени: такого сервер снимает, иногда и не сразу
         self.p = subprocess.Popen(argv or plugin.command, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
         Server.running.add(self)
         threading.Thread(target=self._read, daemon=True).start()
@@ -317,7 +349,7 @@ class Server:
         while busy(r := self.tool(name, args, timeout)) and time.monotonic() < end:
             self.repeated += 1
             if starved(str(r.get("summary"))):
-                self.starved |= self.daemons.keys() | daemons(self.home).keys()
+                self.starved |= daemons(self.home).keys()    # пропавший раньше жалобы мог и упасть
             time.sleep(PAUSE)
         return r
 
@@ -344,9 +376,16 @@ class Server:
         """Заметить, что демон пропал сам: работу мог подхватить новый, и по ответам этого не видно.
 
         Демона, который не успел подготовиться, сервер снимает и запускает заново, это не падение. Поэтому считается
-        только тот, при котором уже приходили ответы и сервер не жаловался на нехватку времени."""
+        только тот, при котором уже приходили ответы и сервер не жаловался на нехватку времени.
+        Не падение и выход с кодом 0: не сумев подтвердить запись квитанции, демон по правилу unica INV.APP.DAEMON-STORE-FAIL-STOP
+        останавливается сам, и сервер поднимает нового. У паники, исключения и снятого процесса код другой."""
         now, settled = daemons(self.home), {p for p, n in self.daemons.items() if n < 0}
-        self.lost += [f"демон {p} завершился сам" for p in settled - now.keys() - self.starved]
+        for p in now.keys() - self.exits.keys():
+            self.exits[p] = Exit(p)
+        for p in sorted(settled - now.keys() - self.starved):
+            code = self.exits[p].code()
+            self.left += code == 0
+            self.lost += [] if code == 0 else [f"демон {p} завершился сам, код {'неизвестен' if code is None else code}"]
         self.daemons = {p: -1 if p in settled or self.answers > self.daemons.get(p, self.answers) else self.answers for p in now}
 
     def close(self) -> int | None:
@@ -362,6 +401,8 @@ class Server:
             self.p.wait(10)
             code = None
         kill_daemon(self.home)
+        for x in self.exits.values():
+            x.close()
         self.log.close()
         return code
 

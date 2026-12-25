@@ -20,6 +20,8 @@ SERVER = ("server.start", "server.alive")
 QUIET = ("source",)    # на выпуск не влияют: это проверки самого сканера, а не ответов
 # Поиск по символам зависит от того, успел ли движок построить индекс: в сравнение версий не входит, на карте остаётся.
 LUCK = ("search.symbol",)
+# Пропуск по делу: нет движка или загрузчика, работа не ушла в фон, операция вправе отказать. Пропажей проверки он не считается.
+IDLE = ("no-engine", "no-boot", "no-task", "refused")
 # Не прошла такая проверка - остальные из её раздела не выполняются или ничего не значат.
 GATES = ("graph.ready", "docs.rule", "run.list", "deps", "outside.plan")
 
@@ -76,12 +78,15 @@ def default_at(c: dict[str, Any], static: dict[str, Any]) -> str | None:
 
 
 def kind(s: dict[str, Any]) -> str:
-    t = s.get("type") or next((x.get("type") for x in s.get("anyOf", []) if x.get("type") != "null"), None) or "любой"
-    if isinstance(t, list):
-        t = next((x for x in t if x != "null"), "любой")
-    if t == "array":
-        return f"array<{kind(s.get('items') or {})}>"
-    return t
+    """Что принимает параметр. Несколько типов - через черту: integer|string."""
+    t = s.get("type") or [kind(x) for x in s.get("anyOf") or [] if x.get("type") != "null"]
+    return "|".join(sorted({f"array<{kind(s.get('items') or {})}>" if x == "array" else x for x in ([t] if isinstance(t, str) else t) if x != "null"})) or "любой"
+
+
+def accepts(new: str, old: str) -> bool:
+    """Новый тип принимает всё, что принимал старый."""
+    more, less = (set(re.split(r"\|(?![^<]*>)", x)) for x in (new, old))
+    return bool(more & {"любой"}) or less - ({"integer"} if "number" in more else set()) <= more
 
 
 def enum(s: dict[str, Any]) -> list[Any]:
@@ -185,7 +190,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
                     if m[key] != n[key]:
                         lost = [v for v in m["enum"] if v not in n["enum"]] if key == "enum" and n["enum"] else []
                         what = "больше не принимает: " + ", ".join(map(str, lost)) if lost else f"изменилось: {title}"
-                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" or bool(lost), "old": m[key], "new": n[key]})
+                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" and not accepts(n[key], m[key]) or bool(lost), "old": m[key], "new": n[key]})
         for p in sorted(set(x["required"]) ^ set(y["required"])):
             if p in x["params"] and p in y["params"]:
                 schema.append({"tool": t, "param": p, "what": "стал обязательным" if p in y["required"] else "больше не обязателен", "bad": p in y["required"]})
@@ -202,7 +207,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     def gone(i: str, c: dict[str, Any]) -> bool:
         if c["status"] != "pass" or (c.get("tool") or "").startswith(apart) or c.get("tool") in whole or (c.get("tool"), c.get("param")) in changed:
             return False
-        return i not in b or b[i]["status"] == "skip" and b[i]["cause"] not in ("no-engine", "no-task")
+        return i not in b or b[i]["status"] == "skip" and b[i]["cause"] not in IDLE
     vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} | {"what": "не выполнилась" if i not in b else "пропущена"} for i, c in a.items() if gone(i, c)]
     answers = []
     for key in sorted(set(old["answers"]) & set(new["answers"])):
@@ -252,7 +257,7 @@ def summary(rep: dict[str, Any], diff: dict[str, Any] | None) -> str:
         for k, v in sorted(tools.items(), key=lambda x: -x[1]):
             lines.append(f"  отвалилось  {k}: {v}")
     for i in verdict["down"]:
-        lines.append(f"  сервер упал  {by[i]['title']}. {by[i].get('note', '')}".rstrip())
+        lines.append(f"  сервер упал  {i}: {by[i]['title']}. {by[i].get('note', '')}".rstrip())
         lines += [f"    {x}" for x in by[i].get("actual", "")[-600:].splitlines()[-8:]]
     lines += [f"Проверено не всё: {x}" for x in rep.get("gaps", [])]
     if verdict["stops"]:
@@ -262,6 +267,8 @@ def summary(rep: dict[str, Any], diff: dict[str, Any] | None) -> str:
     lines += [f"Принято намеренно  {i}: {why}" for i, why in verdict["accepted"].items()]
     if rep.get("repeated"):
         lines.append(f"Сервер не успевал ответить и просил повторить вызов: {rep['repeated']}")
+    if rep.get("left"):
+        lines.append(f"Демон остановился сам с кодом 0, не подтвердив запись квитанции, и был запущен заново: {rep['left']}")
     flaky = [c["id"] for c in rep["checks"] if c.get("flaky")] + [s["id"] for s in (diff or {}).get("schema", []) if s.get("once")] + (diff or {}).get("fields_once", [])
     if flaky:
         lines.append(f"Нестабильно, прошли только в одном прогоне из двух: {len(flaky)}. {', '.join(flaky[:30])}" + (" …" if len(flaky) > 30 else ""))

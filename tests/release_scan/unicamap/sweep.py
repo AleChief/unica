@@ -108,7 +108,7 @@ def prop(lab: Lab, b: Bench, o: Node, unit: str, f: str, vals: list[Any]) -> Non
         after = b.read(path)
         done += 1
         ch = delta(before, after)
-        names = {k.split("/Properties/")[1].split("/")[0].split("#")[0] for k in ch if "/Properties/" in k and "/ChildObjects" not in k}
+        names = {k.split("/ChildObjects/")[1].split("/")[0] if "/ChildObjects/" in k else k.split("/Properties/")[1].split("/")[0].split("#")[0] for k in ch if "/Properties/" in k or "/ChildObjects/" in k}
         if str(v) and isinstance(v, str) and v == NSTR:
             got = "Проверка" in after.decode("utf-8", "replace") and "Check" in after.decode("utf-8", "replace")
         else:

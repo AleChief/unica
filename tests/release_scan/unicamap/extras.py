@@ -233,6 +233,9 @@ def service(lab: Lab, b: Bench) -> None:
     shutil.rmtree(out, ignore_errors=True)
 
 
+GIT = {f"repository.{x}" for x in ("attributes", "config_dump_info", "discovery", "generated_paths", "ignore", "index", "index_eol", "lfs", "working_eol")}
+
+
 def valid(lab: Lab, dumps: list[Dump]) -> None:
     """На исправной выгрузке валидаторы не находят ошибок."""
     def one(o: Any) -> None:
@@ -246,7 +249,8 @@ def valid(lab: Lab, dumps: list[Dump]) -> None:
         list(ex.map(lambda o: lab.safe(f"valid.{o.address}", one, o), [o for d in dumps for o in [d.conf, *d.objects]]))
     c = lab.call("check", {})
     rows = c.data.get("checks") or []    # рабочая область прогона - не репозиторий git, поэтому его проверки пройти не могут
-    odd = [x for n, x in enumerate(rows) if x in rows[:n] or x.get("status") not in {"workspace": ("passed",), "sourceSet": ("passed",), "repository": ("notRun", "failed")}.get(str(x.get("scope")), ()) or not x.get("id") or x.get("sourceSet", "main") not in ("main", "ext")]
+    # новая проверка области или репозитория не ошибка, если она не провалена
+    odd = [x for n, x in enumerate(rows) if x in rows[:n] or x.get("status") not in (("notRun", "failed", *(() if x.get("id") in GIT else ("passed",))) if x.get("scope") == "repository" else ("passed",)) or not x.get("id") or not x.get("scope") or x.get("sourceSet", "main") not in ("main", "ext")]
     ready = [c.data.get(k) for k in ("status", "ready", "discoveredReady", "repositoryReady", "readinessState")]
     notes = c.data.get("diagnostics") or []
     odd += [x for n, x in enumerate(notes) if x in notes[:n] or not x.get("message") or x.get("severity") not in ("error", "warning", "info", "hint") or x["severity"] == "error" and x.get("scope") != "repository"]
@@ -259,7 +263,7 @@ def processes(lab: Lab) -> None:
     say = lambda x: "\n".join(x)[:1500]  # noqa: E731
     slow = time_left() <= 0
     lab.add("server.alive", "Сервер, командная строка и демон отвечают до конца прогона", not lab.fallen and not slow, tool="view", area="contract", sev="crit", cause="server-down", expected="ни одного падения и зависания", actual=say(lab.fallen) or "время прогона вышло")
-    lab.add("server.daemon", "Демон не завершается сам", not lab.lost, tool="view", area="contract", sev="crit", cause="crash", crash=True, expected="один демон на весь сеанс", actual=say(lab.lost))
+    lab.add("server.daemon", "Демон не падает", not lab.lost, tool="view", area="contract", sev="crit", cause="crash", crash=True, expected="один демон на весь сеанс либо выход с кодом 0", actual=say(lab.lost))
     lab.add("server.panic", "В журналах нет паники", not lab.panics, tool="view", area="contract", sev="crit", cause="crash", crash=True, expected="нет строк panicked at", actual=say(lab.panics))
     lab.add("server.exit", "Сервер выходит сам, когда закрыт его ввод", not lab.exits, tool="view", area="contract", cause="exit", crash=lab.crash, expected="код 0 за 15 с", actual=say(lab.exits))
     lab.add("server.stdout", "В stdout только JSON-RPC", not lab.junk, tool="view", area="contract", cause="stdout", expected="только сообщения протокола", actual=say(lab.junk))
