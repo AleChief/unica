@@ -1,0 +1,52 @@
+name: Verify release scan
+on:
+  push:
+    branches: ['ci/release-scan']
+permissions:
+  contents: read
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, py: '3.12' }
+          - { os: windows-latest, py: '3.12' }
+          - { os: windows-latest, py: '3.14' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: '${{ matrix.py }}' }
+      - run: python tests/release_scan/test_stops.py
+  scan:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: same, os: ubuntu-latest, args: '--release 0.18.0 --baseline 0.18.0 --fresh', want: 0 }
+          - { name: previous, os: ubuntu-latest, args: '--release 0.18.0 --baseline 0.17.0', want: any }
+          - { name: same, os: windows-latest, args: '--release 0.18.0 --baseline 0.18.0 --fresh', want: 0 }
+    name: ${{ matrix.name }} (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - shell: bash
+        env: { PYTHONUTF8: '1' }
+        run: |
+          t=$SECONDS; code=0
+          python tests/release_scan/scan.py ${{ matrix.args }} --out out > log.txt 2>&1 || code=$?
+          echo "=== код $code, ждали ${{ matrix.want }}, $((SECONDS - t)) с"
+          cut -c1-400 log.txt | tail -120
+          find out -name summary.txt | while read -r f; do echo "== $f"; cut -c1-400 "$f" | head -200; done
+          [ "${{ matrix.want }}" = any ] || [ "$code" = "${{ matrix.want }}" ]
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: map-${{ matrix.name }}-${{ matrix.os }}
+          path: out
+          if-no-files-found: ignore
