@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 
 import scan  # noqa: E402
 from unicamap import bench, cli, extras, finds, integrity, params, reads, release, report, selftest, server, static_rs, writes  # noqa: E402
-from unicamap.lab import Call, Lab, fields, label, norm, shape  # noqa: E402
+from unicamap.lab import Call, Lab, fields, hide, label, norm, shape  # noqa: E402
 from unicamap.server import REFERENCE, Down, Server, clean_env, command, working  # noqa: E402
 from unicamap.truth import Dump  # noqa: E402
 
@@ -143,6 +143,10 @@ class Stops(unittest.TestCase):
         self.assertEqual(self.why(), {}, "новое значение никому не мешает")
         now["enum"] = ["a"]
         self.assertEqual(self.why(), {"schema.t.tz": "больше не принимает: b"})
+        was["enum"], now["enum"] = [], ["a", "b"]
+        self.assertEqual(self.why(), {"schema.t.tz": "теперь принимает только: a, b"}, "подходила любая строка")
+        was["enum"], now["enum"] = ["a"], []
+        self.assertEqual(self.why(), {}, "теперь подходит любая строка")
 
     def test_field_gone(self) -> None:
         for left, want in ((["rows", "rows[].path"], {"field.t.rows[].line"}), (["items"], {"field.t.rows"}), ([], {"field.t.rows"}), (None, set())):    # отказ - дело отдельной проверки
@@ -378,6 +382,14 @@ class Shape(unittest.TestCase):
         self.assertEqual(run("ab12cd", "0a1b2c3d"), run("zz_9", "aabbccdd"))
         self.assertNotIn("Имя", run("ab12cd", "0a1b2c3d"))
         self.assertEqual(label("task.get", {"taskId": "0a1b2c3d-1111-4111-8111-111111111111"}), label("task.get", {"taskId": "aabbccdd-1111-4111-8111-111111111111"}))
+
+    def test_long_word_is_read_once(self) -> None:
+        """Ответ чистится до обрезки, и слово в нём бывает длинным: время растёт вместе с длиной, а не с её квадратом."""
+        self.assertEqual(hide("(/tmp/unica-map-ab1/b0/src/a.xml) /opt/unica-0.18.0/bin/x"), "(~/src/a.xml) …/bin/x")
+        for word in ("x" * 30000, "a/" * 15000):
+            begin = time.perf_counter()
+            self.assertEqual(norm(word), word)
+            self.assertLess(time.perf_counter() - begin, 3)
 
 
 class Processes(unittest.TestCase):
@@ -650,6 +662,14 @@ class Releases(unittest.TestCase):
         old = rep("1.0.0", check("bsl-analyzer"))
         self.assertEqual(set(verdict(rep("1.1.0", lab.checks[0]), old)[1]), {"bsl-analyzer"})
 
+    def test_run_without_an_engine_is_skipped(self) -> None:
+        """v8-runner нет: пробный запуск и выбор базы названы пропущенными, а не исчезли из отчёта."""
+        lab = Lab([])
+        lab.s = mock.Mock(plugin=mock.Mock(runner=False))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(lab, "call", lambda tool, args, *_, **__: Call(tool, args, {"ok": False})):
+            params.service(lab, mock.Mock(ws=server.lay(Path(tmp) / "w")))
+        self.assertEqual({c["id"]: c["cause"] for c in lab.checks if c["status"] == "skip"}, {"run.dryRun": "no-engine", "run.infobase": "no-engine"})
+
     def test_refused_task_is_not_skipped(self) -> None:
         """Номера задания нет, потому что вызов отказан: это не «ответ пришёл сразу»."""
         for ok, want in ((True, "skip"), (False, "fail")):
@@ -696,9 +716,9 @@ class Releases(unittest.TestCase):
 class Truth(unittest.TestCase):
     """Чего нет в выгрузке, то валит проверку, а не исчезает из сравнения. Ответы сервера подменены."""
 
-    def ask(self, f: Any, *args: Any, data: Any = lambda tool, args: {}, ok: bool = True) -> dict[str, str]:
+    def ask(self, f: Any, *args: Any, data: Any = lambda tool, args: {}, ok: bool = True, say: str = "отказ") -> dict[str, str]:
         lab = Lab([])
-        with mock.patch.object(lab, "call", lambda tool, args, *a, **kw: Call(tool, args, {"ok": ok, "summary": "отказ", "data": data(tool, args)})), mock.patch("time.sleep"):
+        with mock.patch.object(lab, "call", lambda tool, args, *a, **kw: Call(tool, args, {"ok": ok, "summary": say, "data": data(tool, args)})), mock.patch("time.sleep"):
             f(lab, *args)
         return {c["id"]: c["status"] for c in lab.checks}
 
@@ -715,7 +735,9 @@ class Truth(unittest.TestCase):
     def test_name_shown_twice(self) -> None:
         self.main.objects = [self.main.by["main:Catalog.Склады"]]
         syn = self.main.objects[0].scalars()["Synonym"]
-        for props, want in (({"codeLength": 9}, "pass"), ({"codeLength": 8, "x": {"codeLength": 9}}, "fail"), ({"codeLength": 9, "x": {"codeLength": 8}}, "fail")):
+        for props, want in (({"codeLength": 9}, "pass"), ({"codeLength": 8, "properties": {"codeLength": 9}}, "fail"), ({"codeLength": 9, "properties": {"codeLength": 8}}, "fail"),
+                            # раздел о чём-то другом: автор, история, владелец. Его слова не свойства справочника
+                            ({"codeLength": 9, "owner": {"kind": "Configuration", "synonym": "ru = 'Иное'", "comment": "x", "type": "x", "codeLength": 8, "forms": {"codeLength": 8}}}, "pass")):
             with self.subTest(props):
                 self.assertEqual(self.ask(reads.objects, self.main, data=lambda *_, p=props: {"props": {"synonym": syn, **p}})["node.Catalog.Склады.props"], want)
 
@@ -734,6 +756,14 @@ class Truth(unittest.TestCase):
                 pool.take.return_value.__enter__.return_value.ws = server.lay(Path(tmp) / "w")
                 with mock.patch.object(extras, "DEFECTS", [d for d in extras.DEFECTS if d.id == "borrowed"]):
                     self.assertEqual(self.ask(extras.defects, pool, data=lambda *_, a=answers: {"diagnostics": next(a)}), {"defect.borrowed": want})
+        # check отказал: засчитан только отказ, который назвал дефект. Про одинаковые uuid отказ сам по себе не говорит ничего
+        for name, say, want in (("xml", "internal error", "fail"), ("xml", "failed to parse Catalogs/Договоры.xml: expected 'Catalog' tag, not 'Каталог' at 135:2", "pass"), ("bsl", "internal error", "fail"),
+                                ("bsl", "BSL structure is unavailable: Неожиданный токен 'Процедура' at line 20, column 1", "pass"), ("uuid", "internal error", "fail")):
+            with self.subTest(name, say=say), tempfile.TemporaryDirectory() as tmp:
+                pool = mock.MagicMock(all=[1])
+                pool.take.return_value.__enter__.return_value.ws = server.lay(Path(tmp) / "w")
+                with mock.patch.object(extras, "DEFECTS", [d for d in extras.DEFECTS if d.id == name]):
+                    self.assertEqual(self.ask(extras.defects, pool, ok=False, say=say), {f"defect.{name}": want})
 
     def test_plan_diff_row_without_a_file(self) -> None:
         for seen, want in ((["а", "а", "б"], True), (["а"], False), (["а", "б", None], False), (["а", "б", ""], False), (["а", "б", "в"], False)):
@@ -741,7 +771,8 @@ class Truth(unittest.TestCase):
 
     def test_files_known_to_be_lost_do_not_hide_others(self) -> None:
         """#2548: сейчас части объекта не находятся. Исправление - адрес владельца или части. Чужой адрес и новая пропажа видны отдельно."""
-        want, issue = finds.placed(self.main), next(k["checks"] for k in scan.known() if k["url"].endswith("/2548"))
+        role = {path: at for at, path, _ in self.main.modules()}
+        want, issue = {x: role.get(x, at) for x, at in finds.placed(self.main).items()}, next(k["checks"] for k in scan.known() if k["url"].endswith("/2548"))
         lost = {x for x in want if any(fnmatch.fnmatchcase(f"resolve.file.{x}", p) for p in issue)}
         self.assertEqual((len(want), len(lost)), (159, 17))
 
@@ -755,10 +786,13 @@ class Truth(unittest.TestCase):
                 return {"items": out}
             got = self.ask(finds.resolve, [(self.main, "src/")], data=items)
             return {i[13:] for i, s in got.items() if i.startswith("resolve.file.") and s == "fail"}, got["resolve.right"]
-        some = "Catalogs/Склады.xml"
+        some, module = "Catalogs/Склады.xml", "Catalogs/Контрагенты/Ext/ObjectModule.bsl"
         self.assertEqual(ask(), (lost, "pass"))
         self.assertEqual(ask(more=some), (lost | {some}, "pass"))
-        self.assertEqual(ask(more=some, right="main:Catalog.Договоры"), (lost, "fail"))
+        for x, right, verdict_ in ((some, "main:Catalog.Договоры", "fail"), (some, "main:Catalog.Склады.Чепуха", "fail"), (some, "main:Catalog.Склады.Metadata", "pass"), (module, "main:Catalog.Контрагенты.Module.Object", "pass"),
+                                   (module, "main:Catalog.Контрагенты.Module.Manager", "fail"), (module, "main:Catalog.Контрагенты.Module", "fail"), (module, "main:Catalog.Контрагенты", "fail")):
+            with self.subTest(right):
+                self.assertEqual(ask(more=x, right=right), (lost, verdict_))
         for part in (lambda x: "", lambda x: ".PredefinedItem" if "Predefined" in x else ".Right" if "Rights" in x else ""):
             self.assertEqual(ask(part), (set(), "pass"))
         self.assertEqual(ask(lambda x: ".Attribute.ИНН")[1], "fail")
@@ -795,6 +829,14 @@ class Truth(unittest.TestCase):
             with self.subTest(s.title, want=want):
                 self.assertNotEqual(now, was)
                 self.assertEqual(bool(writes.stray(s, {path: was.encode()}, {path: now.encode()})), bool(want))
+        # лишнее, чего в операции нет: реквизит дописан к верной правке, к удалению, к добавлению, в новый объект и в копию
+        more, address = (attribute.replace("ИНН", x) for x in ("Лишний", "Адрес"))
+        fresh = re.sub(r"<ChildObjects>.*</ChildObjects>", "<ChildObjects></ChildObjects>", was.replace("Контрагенты", "НовыйОбъект"), flags=re.S)
+        for s, old, now, origin in ((job("attribute.set", "Синоним"), was, was.replace(attribute, title), ""), (job("command.set", "Переименование"), was, was.replace("ОткрытьДосье", "Досье"), ""), (job("command.remove", "Команда"), was, was.replace(command, ""), ""),
+                                    (job("attribute.add", "Реквизит справочника"), was, was.replace(attribute, attribute + address), ""), (job("object.create", "Новый объект: Catalog"), "", fresh, ""), (job("object.copy", "Копия справочника"), "", was.replace("Контрагенты", "Партнеры"), was)):
+            with self.subTest(s.title):
+                self.assertEqual(writes.stray(s, {path: old.encode()}, {path: now.encode()}, origin), [])
+                self.assertIn("Attribute[Лишний]", "".join(writes.stray(s, {path: old.encode()}, {path: now.replace("<ChildObjects>", "<ChildObjects>" + more, 1).encode()}, origin)))
         code = "Процедура А()\n\tБ = 1;\nКонецПроцедуры\n\nПроцедура В()\n\tГ = 1;\nКонецПроцедуры\n"
         self.assertEqual(bench.facts("a.bsl", code.encode()) - bench.facts("a.bsl", code.replace("\tГ = 1;\n", "").encode()), {"a.bsl:/[В] = \tГ = 1;|": 1})
 
@@ -826,6 +868,34 @@ class Truth(unittest.TestCase):
         for f, *args in ((reads.objects, self.main), (reads.modules, self.main), (finds.text, d), (finds.names, *d), (finds.references, *d), (finds.graph, self.main), (finds.resolve, [(self.main, "src/")])):
             with self.subTest(f.__name__):
                 self.assertEqual([i for i, s in self.ask(f, *args, ok=False).items() if s == "pass"], [])
+
+    def test_refusal_must_name_the_reason(self) -> None:
+        """«Внутренняя ошибка» - тоже отказ, но не тот, которого ждёт проверка: ни одна из них зелёной не остаётся."""
+        crash = Call("apply", {}, {"ok": False, "summary": "internal error", "diagnostics": [{"code": "internal", "message": "internal error"}]})
+
+        def write(s: Any, c: Call) -> str:
+            lab = Lab([])
+            writes.scenario(lab, mock.Mock(was={}, plan=lambda *_, **__: (c, "")), "w", "main", "src/", s)
+            return lab.checks[0]["status"]
+        refused = [s for s in writes.SCEN if s.refuse]
+        self.assertEqual([f"{s.op}: {s.title}" for s in refused if write(s, crash) == "pass"], [])
+        for op, title, say in (("object.remove", "Справочник", "`main:Catalog.Склады` is referenced by other metadata: `main:AccumulationRegister.ТоварыНаСкладах.Dimension.Склад` → Type; remove these references first"),
+                               ("object.remove", "Общий модуль", "`main:CommonModule.Цены` is referenced by other metadata: `main:ScheduledJob.ОчисткаВерсий` → MethodName; remove these references first"),
+                               ("supportRule.set", "Правило", "the configuration is not on vendor support (no Ext/ParentConfigurations.bin); there is no support state to switch"),
+                               ("code.replace", "Незакрытая", "text makes the BSL module unparsable: Неожиданный токен 'Процедура' at line 18, column 1"), ("dataSource.remove", "Источник", "dataSource is still referenced by a dataset")):
+            with self.subTest(op, title=title):
+                self.assertEqual(write(next(s for s in refused if s.op == op and s.title.startswith(title)), Call("apply", {}, {"ok": False, "summary": say})), "pass")
+        lab = Lab([])
+        lab.s = mock.Mock(ask=lambda *_: crash.r, plugin=mock.Mock(runner=False))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(lab, "call", lambda *_, **__: crash):
+            ws = server.lay(Path(tmp) / "w")
+            was = server.snapshot(ws)
+            stand = mock.Mock(ws=ws, back=lambda: server.restore(ws, was), plan=lambda *_: (crash, ""), run=lambda *_: crash)
+            extras.outside(lab, stand)
+            extras.service(lab, stand)
+            extras.advice(lab, [])
+        self.assertLessEqual({"outside.name", "outside.plan", "outside.twice", "docs.unknown", "run.extension.check.bad", "next.works"}, {c["id"] for c in lab.checks if c["status"] == "fail"})
+        self.assertEqual([c["id"] for c in lab.checks if c["status"] == "pass"], [])
 
     def test_no_answer_is_not_a_refusal(self) -> None:
         """Проверка ждёт отказа или пустого списка, а сервер просто не ответил: повтор с таким итогом ничего не снимает."""
@@ -914,6 +984,38 @@ class Answers(unittest.TestCase):
                 o = o[k]
             spoil(o)
             yield name, bad
+
+    def test_familiar_name_in_a_new_place(self) -> None:
+        """Новое сведение может называться привычно: kind в строке модуля, at в строке вида, ветвь только в карточке. Лишняя, чужая и пропавшая строка - по-прежнему ошибка."""
+        search, item = 'search {"query": "Возврат"}', "main:Catalog.Контрагенты.TabularSection.КонтактнаяИнформация"
+        card = f'view {{"at": "{item}"}}'
+        cases: tuple[tuple[str, str, Callable[[dict], Any], bool], ...] = (
+            ("вид и число файлов у модуля", search, lambda d: [x.update(kind="CommonModule", files=1) for x in d["totals"]["modules"]], True),
+            ("адрес у вида", search, lambda d: [x.update(at="main:Configuration") for x in d["totals"]["kinds"].values()], True),
+            ("лишний модуль", search, lambda d: d["totals"]["modules"].append({"at": "main:CommonModule.НетТакого", "matches": 1}), False),
+            ("чужой модуль", search, lambda d: d["totals"]["modules"][0].update(at="main:CommonModule.НетТакого"), False),
+            ("пропавший модуль", search, lambda d: d["totals"]["modules"].pop(), False),
+            ("лишний вид", search, lambda d: d["totals"]["kinds"].update(Bot={"matches": 1, "files": 1}), False),
+            ("пропавший вид", search, lambda d: d["totals"]["kinds"].popitem(), False),
+            ("новая ветвь только в карточке", card, lambda d: d["branches"].append({"at": f"{item}.Relation", "count": 1}), True),
+            ("известная ветвь только в карточке", card, lambda d: d["branches"].append({"at": f"{item}.Module", "count": 1}), False),
+            ("чужая ветвь", card, lambda d: d["branches"].append({"at": "main:Catalog.Склады.Relation", "count": 1}), False),
+            ("пропавшая ветвь", card, lambda d: d["branches"].pop(), False))
+        steps = {search: (finds.text, [self.main, self.ext]), card: (reads.objects, self.part("Catalog.Контрагенты"))}
+        with mock.patch.object(finds, "TEXTS", [("Возврат", {})]):
+            good = {key: self.ask(step)[0] for key, step in steps.items()}
+            for name, key, change, fine in cases:
+                whole, self.answers[key] = self.answers[key], copy.deepcopy(self.answers[key])
+                change(self.answers[key]["data"])
+                got = self.ask(steps[key])[0]
+                self.answers[key] = whole
+                with self.subTest(name):
+                    self.assertEqual([i for i, s in good[key].items() if s == "pass" and got.get(i) != "pass"] == [], fine)
+        # одно и то же правило для списка и карточки, с какой бы стороны ни была новая ветвь
+        own, new = {"at": f"{item}.Attribute", "count": 2}, {"at": f"{item}.Relation", "count": 1}
+        for a, b, want in (([own, new], [own], True), ([own], [own, new], True), ([own], [{"at": own["at"]}], True), ([own], [], False), ([], [own], False), ([own], [{**own, "count": 3}], False), ([new], [{**new, "count": 2}], False), ([own], [own, own], False), ([own], [own, {}], False)):
+            with self.subTest(a=a, b=b):
+                self.assertEqual(reads.twigs(item, a, b), want)
 
     def test_new_information_is_not_damage(self) -> None:
         self.test_any_damage_is_noticed(news=True)

@@ -189,8 +189,9 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
                 for key, title in (("type", "тип"), ("enum", "список значений"), ("description", "описание")):
                     if m[key] != n[key]:
                         lost = [v for v in m["enum"] if v not in n["enum"]] if key == "enum" and n["enum"] else []
-                        what = "больше не принимает: " + ", ".join(map(str, lost)) if lost else f"изменилось: {title}"
-                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" and not accepts(n[key], m[key]) or bool(lost), "old": m[key], "new": n[key]})
+                        closed = key == "enum" and not m["enum"]    # подходило любое значение, а теперь только из списка
+                        what = "больше не принимает: " + ", ".join(map(str, lost)) if lost else "теперь принимает только: " + ", ".join(map(str, n["enum"])) if closed else f"изменилось: {title}"
+                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" and not accepts(n[key], m[key]) or bool(lost) or closed, "old": m[key], "new": n[key]})
         for p in sorted(set(x["required"]) ^ set(y["required"])):
             if p in x["params"] and p in y["params"]:
                 schema.append({"tool": t, "param": p, "what": "стал обязательным" if p in y["required"] else "больше не обязателен", "bad": p in y["required"]})

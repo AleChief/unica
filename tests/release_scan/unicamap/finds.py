@@ -58,9 +58,11 @@ def text(lab: Lab, dumps: list[Dump]) -> None:
             kinds.setdefault(at.split(":")[1].split(".")[0], []).append(k)
         tot, cov = c.data.get("totals") or {}, c.data.get("fileCoverage") or {}
         real = {"matches": len(want), "files": len(by), "прочитано до конца": not c.r.get("cursor"), "не прочитано файлов": 0}
-        rows = [{"kind": k, **v} for k, v in (tot.get("kinds") or {}).items() if isinstance(v, dict)]
-        return off([real, *({"at": at, "matches": k} for at, k in by.items()), *({"kind": k, "matches": sum(v), "files": len(v)} for k, v in kinds.items())],
-                   [{"matches": tot.get("matches"), "files": tot.get("files"), "прочитано до конца": cov.get("complete"), "не прочитано файлов": cov.get("uncovered")}, *(tot.get("modules") or []), *rows])
+        # строки трёх видов сверяются порознь: поле, известное в одном виде, в другом может быть новым сведением
+        return "\n".join(filter(None, (
+            off([real], [{"matches": tot.get("matches"), "files": tot.get("files"), "прочитано до конца": cov.get("complete"), "не прочитано файлов": cov.get("uncovered")}]),
+            off(({"at": at, "matches": k} for at, k in by.items()), tot.get("modules") or []),
+            off(({"kind": k, "matches": sum(v), "files": len(v)} for k, v in kinds.items()), [{**v, "kind": k} for k, v in (tot.get("kinds") or {}).items() if isinstance(v, dict)]))))
     for n, (q, more) in enumerate(TEXTS, 1):
         want = hits(mods, q, more)
         c, got = lab.pages("search", {"query": q, "limit": 50, **more}, "matches")
@@ -309,10 +311,15 @@ def graph(lab: Lab, d: Dump) -> None:
     lab.add("search.symbol", "Поиск по символам находит метод", c.ok and "CommonModule.Цены" in str(got), tool="search", param="role", cause="symbol", table="Граф вызовов", call=c, expected="main:CommonModule.Цены.Method.Пересчитать")
 
 
+# части объекта, которым принадлежит файл из Ext: назвать можно и владельца, и саму часть
+PARTS = {"Predefined.xml": ("PredefinedItem",), "Rights.xml": ("Right",), "Schedule.xml": ("Schedule",), "Content.xml": ("Relation", "Content"), "Package.bin": ("Namespace", "Type", "Property")}
+
+
 def resolve(lab: Lab, dumps: list[tuple[Dump, str]]) -> None:
     """Каждый файл выгрузки → адрес, каждый объект и метод → файл и строки."""
     for d, root in dumps:
         want, pre = placed(d), "" if d.name == "main" else "ext."
+        own = {path: at for at, path, _ in d.modules()}    # у модуля адрес один, вместе с ролью
         fine, wrong = 0, []
         c = None
         for i in range(0, len(want), 40):
@@ -326,10 +333,11 @@ def resolve(lab: Lab, dumps: list[tuple[Dump, str]]) -> None:
                 lab.add(f"resolve.{pre}file.{x}", f"Файл переводится в адрес: {x}", "code" not in it, tool="resolve", param="paths", cause="resolve-lost", table="Раскладка файлов", call=c, expected=want[x], actual=it.get("message") or "")
                 if "code" in it:
                     continue
-                at = str(it.get("at"))    # адрес владельца либо его части: Module.Object, Metadata, PredefinedItem
+                at = str(it.get("at"))
+                fits = [own[x]] if x in own else [want[x], *(f"{want[x]}.{s}" for s in ("Metadata", *PARTS.get(x.split("/")[-1], ())))]
                 kind = (p := at.split(":")[-1].split("."))[-1 if len(p) % 2 else -2]
-                if not re.fullmatch(re.escape(want[x]) + r"(\.Module)?(\.\w+)?", at):
-                    wrong.append(f"{x}: {at}, ожидался {want[x]}")
+                if at not in fits:
+                    wrong.append(f"{x}: {at}, ожидался {' или '.join(fits)}")
                 elif it.get("kind") != kind and (kind, it.get("kind")) != ("CommonForm", "Form"):
                     wrong.append(f"{x}: {at} назван {it.get('kind')}")
                 fine += 1

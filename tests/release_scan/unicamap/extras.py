@@ -41,8 +41,8 @@ DEFECTS = [
     D("right", "Право на несуществующий объект", "Roles/Менеджер/Ext/Rights.xml", r"Document\.ЗаказПокупателя<", "Document.НетДокумента<", "Role.Менеджер", "НетДокумента"),
     D("subsystem", "В подсистеме несуществующий объект", "Subsystems/Склад.xml", r"Catalog\.Склады<", "Catalog.НетТакого<", "Subsystem.Склад", "НетТакого"),
     D("dcs-source", "Набор СКД ссылается на несуществующий источник", "Reports/АнализПродаж/Templates/ОсновнаяСхема/Ext/Template.xml", r"<dataSource>ИсточникДанных1</dataSource>", "<dataSource>НетИсточника</dataSource>", "Report.АнализПродаж.Template.ОсновнаяСхема", "НетИсточника"),
-    D("xml", "Описатель - битый XML", "Catalogs/Договоры.xml", r"</Catalog>", "</Каталог>", "Catalog.Договоры", "."),
-    D("bsl", "Синтаксическая ошибка в модуле", "CommonModules/Цены/Ext/Module.bsl", r"КонецФункции(?!.*КонецФункции)", "", "CommonModule.Цены", "."),
+    D("xml", "Описатель - битый XML", "Catalogs/Договоры.xml", r"</Catalog>", "</Каталог>", "Catalog.Договоры", "Договоры|Каталог"),
+    D("bsl", "Синтаксическая ошибка в модуле", "CommonModules/Цены/Ext/Module.bsl", r"КонецФункции(?!.*КонецФункции)", "", "CommonModule.Цены", "(?i)токен|синтакс|syntax|parse|конец"),
     D("option", "Функциональная опция хранится в несуществующей константе", "FunctionalOptions/ВестиСклады.xml", r"(<Location>)[^<]+<", r"\1Constant.НетКонстанты<", "FunctionalOption.ВестиСклады", "НетКонстанты"),
     D("fill", "Значение заполнения - несуществующее значение перечисления", "Catalogs/ВсеТипы.xml", r"EnumValue\.Розничная<", "EnumValue.НетЗначения<", "Catalog.ВсеТипы", "НетЗначения"),
     D("criterion", "Критерий отбора смотрит на несуществующий реквизит", "FilterCriteria/ПоКонтрагенту.xml", r"Attribute\.Контрагент<", "Attribute.НетРеквизита<", "FilterCriterion.ПоКонтрагенту", "НетРеквизита"),
@@ -73,7 +73,7 @@ def defects(lab: Lab, pool: Pool) -> None:
             c, got = lab.pages("check", {"at": at, "limit": 50}, "diagnostics", b.server)
             new = [x for x in got if json.dumps(x.get("message"), ensure_ascii=False) not in was]
             text = json.dumps(new, ensure_ascii=False) + (str(c.r.get("summary")) if not c.ok else "")
-            named = bool((new or not c.ok) and all(x.get("message") for x in got) and re.search(d.say, text))
+            named = bool((new or not c.ok and d.say != ".") and all(x.get("message") for x in got) and re.search(d.say, text))
             lab.add(f"defect.{d.id}", f"check замечает: {d.title}", named, tool="check", param="at", cause="check-misses", table="Валидаторы", call=c, expected=f"диагностика называет {d.say if d.say != '.' else 'дефект'}",
                     actual=f"status: {c.data.get('status')}, новых диагностик {len(new)}: {text[:500]}")
     with ThreadPoolExecutor(len(pool.all)) as ex:
@@ -97,7 +97,7 @@ def outside(lab: Lab, b: Bench) -> None:
     step("synonym", "Синоним поправлен в файле - view показывает новый", lambda: edit("src/Catalogs/Склады.xml", "Склады</v8:content>", "Хранилища</v8:content>"), "view", {"at": "main:Catalog.Склады"}, lambda c: "Хранилища" in str(c.data), "Хранилища", "Описатели объектов")
     step("method", "Метод добавлен в модуль - он в списке", lambda: edit("src/CommonModules/Цены/Ext/Module.bsl", "#КонецОбласти", "Процедура Свежая() Экспорт\r\nКонецПроцедуры\r\n#КонецОбласти"), "view", {"at": "main:CommonModule.Цены.Method"}, lambda c: "Свежая" in str(c.data), "Свежая", "Модули BSL")
     step("text", "Текст изменён - поиск видит новое", lambda: edit("src/CommonModules/Цены/Ext/Module.bsl", "Курс", "НовыйКурсВалюты"), "search", {"query": "НовыйКурсВалюты"}, lambda c: len(c.data.get("matches") or []) == 1, "одно вхождение", "Модули BSL")
-    step("name", "Объект удалён - поиск имён его не показывает", lambda: ((b.ws / "src/Catalogs/Договоры.xml").unlink(), edit("src/Configuration.xml", "<Catalog>Договоры</Catalog>", "")), "search", {"corpus": "names", "query": "Договоры", "match": "nameContains"}, lambda c: "main:Catalog.Договоры" not in str(c.data), "справочника нет в ответе", "Имена и синонимы")
+    step("name", "Объект удалён - поиск имён его не показывает", lambda: ((b.ws / "src/Catalogs/Договоры.xml").unlink(), edit("src/Configuration.xml", "<Catalog>Договоры</Catalog>", "")), "search", {"corpus": "names", "query": "Договоры", "match": "nameContains"}, lambda c: c.ok and "main:Catalog.Договоры" not in str(c.data), "справочника нет в ответе", "Имена и синонимы")
     step("refs", "Ссылка убрана - поиск ссылок её не показывает", lambda: edit("src/Constants/ОсновнойСклад.xml", "cfg:CatalogRef.Склады", "cfg:CatalogRef.Договоры"), "search", {"corpus": "references", "at": "main:Catalog.Склады"}, lambda c: c.ok and "Constant.ОсновнойСклад" not in str(c.data), "константы нет в ответе", "Ссылки")
     edit("src/Catalogs/Договоры.xml", "</Catalog>", "</Каталог>")
     c = lab.call("view", {"at": "main:Catalog"}, b.server)    # правило INV.SOURCE.LOGICAL-READER-PARITY: неполный список не выдают за полный
@@ -109,12 +109,12 @@ def outside(lab: Lab, b: Bench) -> None:
     c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
     edit("src/Catalogs/Склады.xml", "<CodeLength>9<", "<CodeLength>8<")
     x = b.run(lab, token)
-    lab.add("outside.plan", "Файл изменён после плана - исполнение отказано", not x.ok, tool="props.set Catalog", area="write", sev="crit", cause="stale", call=x, expected="отказ: исходник изменился", table="Описатели объектов")
+    lab.add("outside.plan", "Файл изменён после плана - исполнение отказано", x.says("(?i)stale|changed|измен|Склады"), tool="props.set Catalog", area="write", sev="crit", cause="stale", call=x, expected="отказ: исходник изменился", table="Описатели объектов")
     b.back()
     c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
-    b.run(lab, token)
+    first = b.run(lab, token)
     x = b.run(lab, token)
-    lab.add("outside.twice", "Повтор исполненного токена не выдан за новую запись", not x.ok or "repeat" in str(x.r).lower() or "already" in str(x.r).lower(), tool="apply", param="executionToken", area="write", sev="minor", cause="token-repeat", call=x, expected="отказ либо признак повтора")
+    lab.add("outside.twice", "Повтор исполненного токена не выдан за новую запись", first.ok and (x.says("(?i)token|plan|токен|план") or x.ok and bool(re.search("(?i)repeat|already", str(x.r)))), tool="apply", param="executionToken", area="write", sev="minor", cause="token-repeat", call=x, expected="отказ либо признак повтора")
     b.back()
 
 
@@ -136,7 +136,7 @@ def advice(lab: Lab, hints: list[tuple[str, dict, str]]) -> None:
             if not c.ok:
                 bad.append(f"после {src}: {t} {json.dumps(a, ensure_ascii=False)} → {c.r.get('summary')}")
     lab.add("next.keys", "Аргументы подсказки лежат в одном и том же поле", len(lab.next_keys) == 1, tool="apply", param="executionToken", area="contract", sev="minor", cause="next-keys", expected="одно имя поля", actual=json.dumps(lab.next_keys, ensure_ascii=False))
-    lab.add("next.works", "Вызовы, подсказанные в next, выполняются", not bad, tool="view", param="at", area="contract", cause="next-broken", expected=f"{n} подсказок работают", actual="\n".join(bad[:12]))
+    lab.add("next.works", "Вызовы, подсказанные в next, выполняются", not bad and n > 0, tool="view", param="at", area="contract", cause="next-broken", expected=f"{n} подсказок работают", actual="\n".join(bad[:12]))
 
 
 def tools(lab: Lab) -> None:
@@ -192,7 +192,7 @@ def service(lab: Lab, b: Bench) -> None:
         o = lab.call("docs", {"query": doc})
         lab.add("docs.open", "Документ открывается по documentId", o.ok and "Неиспользуемый параметр" in str(o.r), tool="docs", param="query", cause="docs", table="Справка", call=o, expected="текст страницы")
     c = lab.call("docs", {"query": "НетТакогоПравила", "source": "diagnostic-rule"})
-    lab.add("docs.unknown", "Неизвестный код правила: сказано, что не найден", "НетТакогоПравила" not in str([h for s in c.data.get("sections") or [] for h in s.get("hits") or []]) , tool="docs", param="query", cause="docs", table="Справка", call=c, expected="пустой ответ либо отказ")
+    lab.add("docs.unknown", "Неизвестный код правила: сказано, что не найден", (c.ok or c.says("(?i)rule|diagnostic|правил")) and "НетТакогоПравила" not in str([h for s in c.data.get("sections") or [] for h in s.get("hits") or []]), tool="docs", param="query", cause="docs", table="Справка", call=c, expected="пустой ответ либо отказ")
     c = lab.call("dependencies.install", {"components": ["bsl-analyzer"]})
     lab.add("deps", "Установленный движок взят из кэша", c.ok and "bsl-analyzer" in str(c.data), tool="dependencies.install", param="components", cause="deps", table="Движки", call=c, expected="версия и путь")
     for _ in range(5):    # в фон уходит только работа, которая не уложилась в срок ответа
@@ -229,7 +229,7 @@ def service(lab: Lab, b: Bench) -> None:
     f = out / "Documents/ЗаказПокупателя.xml"
     f.write_bytes(re.sub(rb"(<ExtendedConfigurationObject>)[^<]+", rb"\g<1>11111111-2222-4333-8444-555555555555", f.read_bytes(), count=1))
     c = lab.call("run", {"op": "extension.check", "args": {"input": str(out), "base": "main:Configuration"}}, b.server)
-    lab.add("run.extension.check.bad", "extension.check: чужой uuid замечен", not c.ok or c.data.get("status") not in ("passed", "compatible", "ok"), tool="run extension.check", param="base", cause="run", table="Запуск 1С", call=c, expected="несовместимость названа")
+    lab.add("run.extension.check.bad", "extension.check: чужой uuid замечен", c.says("(?i)incompatib|uuid|несовмест") or (c.data.get("status") or "ok") not in ("passed", "compatible", "ok"), tool="run extension.check", param="base", cause="run", table="Запуск 1С", call=c, expected="несовместимость названа")
     shutil.rmtree(out, ignore_errors=True)
 
 

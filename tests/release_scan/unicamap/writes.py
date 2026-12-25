@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple
 
@@ -63,18 +64,18 @@ SCEN: list[S] = [
     S("attribute.set", "Переименование реквизита: ссылки на него", [va(f"{DOC}.Attribute.Контрагент", "attribute.set", newName="Клиент")], [r"<Name>Клиент</Name>"], may="ФормаДокумента|ПоКонтрагенту", undo=[va(f"{DOC}.Attribute.Клиент", "attribute.set", newName="Контрагент")]),
     S("attribute.set", "Смена типа на число", [va(f"{CAT}.Attribute.ИНН", "attribute.set", type=NUM, fillValue={"kind": "number", "value": "0"})], [r"<v8:Type>xs:decimal</v8:Type>"]),
     S("attribute.remove", "Реквизит без ссылок", [rm("Catalog.Номенклатура.Attribute.Артикул", "attribute.remove")], no=[r"<Name>Артикул</Name>"], gone="Catalog.Номенклатура.Attribute.Артикул"),
-    S("attribute.remove", "Реквизит, на который ссылаются форма и критерий отбора", [rm(f"{DOC}.Attribute.Контрагент", "attribute.remove")], refuse="."),
+    S("attribute.remove", "Реквизит, на который ссылаются форма и критерий отбора", [rm(f"{DOC}.Attribute.Контрагент", "attribute.remove")], refuse="ФормаДокумента|ПоКонтрагенту"),
     S("attribute.copy", "Копия реквизита табличной части", [va(f"{CAT}.TabularSection.КонтактнаяИнформация.Attribute.Вид", "attribute.copy", name="ВидКопия")], [r"<Name>ВидКопия</Name>"], undo=[rm(f"{CAT}.TabularSection.КонтактнаяИнформация.Attribute.ВидКопия", "attribute.remove")]),
     S("tabularSection.add", "Табличная часть с реквизитами", [it(CAT, "tabularSection.add", {"name": "Счета", "synonym": RU, "attributes": [{"name": "Номер", "type": STR}]})], [r"<Name>Счета</Name>", r"<Name>Номер</Name>"], undo=[rm(f"{CAT}.TabularSection.Счета", "tabularSection.remove")], see=f"{CAT}.TabularSection.Счета"),
     S("tabularSection.set", "Переименование табличной части", [va(f"{DOC}.TabularSection.Товары", "tabularSection.set", newName="Строки")], [r"<Name>Строки</Name>"], may="ФормаДокумента", undo=[va(f"{DOC}.TabularSection.Строки", "tabularSection.set", newName="Товары")]),
     S("tabularSection.set", "Синоним табличной части", [va(f"{DOC}.TabularSection.Товары", "tabularSection.set", synonym=RU)], [r"Проверка"]),
     S("tabularSection.remove", "Табличная часть без ссылок", [rm(f"{CAT}.TabularSection.КонтактнаяИнформация", "tabularSection.remove")], no=[r"<Name>КонтактнаяИнформация</Name>"], gone=f"{CAT}.TabularSection.КонтактнаяИнформация"),
-    S("tabularSection.remove", "Табличная часть, показанная на форме", [rm(f"{DOC}.TabularSection.Товары", "tabularSection.remove")], refuse="."),
+    S("tabularSection.remove", "Табличная часть, показанная на форме", [rm(f"{DOC}.TabularSection.Товары", "tabularSection.remove")], refuse="ФормаДокумента"),
     S("dimension.add", "Измерение регистра сведений", [it("InformationRegister.ЦеныНоменклатуры", "dimension.add", {"name": "Регион", "type": STR, "master": True, "mainFilter": True})], [r"<Name>Регион</Name>", r"<Master>true</Master>"], undo=[rm("InformationRegister.ЦеныНоменклатуры.Dimension.Регион", "dimension.remove")], see="InformationRegister.ЦеныНоменклатуры.Dimension.Регион"),
     S("dimension.set", "Синоним измерения", [va("AccumulationRegister.ТоварыНаСкладах.Dimension.Склад", "dimension.set", synonym=RU)], [r"Проверка"], undo=[va("AccumulationRegister.ТоварыНаСкладах.Dimension.Склад", "dimension.set", synonym="ru = 'Склад'")]),
     S("dimension.set", "Переименование измерения с адресацией задачи", [va("InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура", "dimension.set", newName="Товар")], [r"<Name>Товар</Name>"], may="ЗадачаИсполнителя", undo=[va("InformationRegister.ЦеныНоменклатуры.Dimension.Товар", "dimension.set", newName="Номенклатура")]),
     S("dimension.remove", "Измерение без ссылок", [rm("InformationRegister.ЦеныНоменклатуры.Dimension.ВидЦены", "dimension.remove")], no=[r"<Name>ВидЦены</Name>"], gone="InformationRegister.ЦеныНоменклатуры.Dimension.ВидЦены"),
-    S("dimension.remove", "Измерение, на которое ссылается адресация задачи", [rm("InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура", "dimension.remove")], refuse="."),
+    S("dimension.remove", "Измерение, на которое ссылается адресация задачи", [rm("InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура", "dimension.remove")], refuse="ЗадачаИсполнителя"),
     S("resource.add", "Ресурс регистра накопления", [it("AccumulationRegister.ТоварыНаСкладах", "resource.add", {"name": "Сумма", "type": NUM})], [r"<Name>Сумма</Name>"], undo=[rm("AccumulationRegister.ТоварыНаСкладах.Resource.Сумма", "resource.remove")], see="AccumulationRegister.ТоварыНаСкладах.Resource.Сумма"),
     S("resource.set", "Синоним ресурса", [va("InformationRegister.ЦеныНоменклатуры.Resource.Цена", "resource.set", synonym=RU)], [r"Проверка"]),
     S("resource.remove", "Добавленный ресурс удалён", [it("AccumulationRegister.ТоварыНаСкладах", "resource.add", {"name": "Сумма", "type": NUM}), rm("AccumulationRegister.ТоварыНаСкладах.Resource.Сумма", "resource.remove")], undo=[]),
@@ -82,7 +83,7 @@ SCEN: list[S] = [
     S("enumValue.set", "Порядок значений", [va("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.set", position={"before": "Оптовая"})], [r"<Name>Розничная</Name>.*<Name>Оптовая</Name>"], undo=[va("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.set", position={"after": "Оптовая"})]),
     S("enumValue.set", "Переименование значения, указанного в значении заполнения", [va("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.set", newName="Базовая")], [r"<Name>Базовая</Name>"], may="ВсеТипы"),
     S("enumValue.remove", "Значение без ссылок", [rm("Enum.ВидыЦен.EnumValue.Оптовая", "enumValue.remove")], no=[r"<Name>Оптовая</Name>"], gone="Enum.ВидыЦен.EnumValue.Оптовая"),
-    S("enumValue.remove", "Значение, указанное в значении заполнения", [rm("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.remove")], refuse="."),
+    S("enumValue.remove", "Значение, указанное в значении заполнения", [rm("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.remove")], refuse="ВсеТипы"),
     S("column.add", "Графа журнала", [it("DocumentJournal.ЖурналПродаж", "column.add", {"name": "Автор"})], [r"<Name>Автор</Name>"], undo=[rm("DocumentJournal.ЖурналПродаж.Column.Автор", "column.remove")], see="DocumentJournal.ЖурналПродаж.Column.Автор"),
     S("column.set", "Синоним графы", [va("DocumentJournal.ЖурналПродаж.Column.Сумма", "column.set", synonym=RU)], [r"Проверка"]),
     S("column.remove", "Графа удалена", [rm("DocumentJournal.ЖурналПродаж.Column.Сумма", "column.remove")], no=[r"<Name>Сумма</Name>"], gone="DocumentJournal.ЖурналПродаж.Column.Сумма"),
@@ -110,9 +111,9 @@ SCEN: list[S] = [
     S("object.create", "Имя занято в другом регистре букв", [va("Configuration", "object.create", kind="Catalog", name="склады")], refuse="(?i)склады"),
     S("object.copy", "Копия справочника с формами", [va("Catalog", "object.copy", **{"from": "main:Catalog.Контрагенты", "name": "Партнеры"})], [r"<Catalog>Партнеры</Catalog>", r"CatalogObject\.Партнеры"], no=[], undo=[rm("Catalog.Партнеры", "object.remove")], see="Catalog.Партнеры.Attribute.ИНН"),
     S("object.copy", "Копия документа с формами", [va("Document", "object.copy", **{"from": "main:Document.ЗаказПокупателя", "name": "ЗаказКопия"})], [r"<Document>ЗаказКопия</Document>"], undo=[rm("Document.ЗаказКопия", "object.remove")], see="Document.ЗаказКопия.Form.ФормаДокумента"),
-    S("object.remove", "Справочник, на который ссылаются", [rm("Catalog.Склады", "object.remove")], refuse="."),
+    S("object.remove", "Справочник, на который ссылаются", [rm("Catalog.Склады", "object.remove")], refuse="ТоварыНаСкладах|ВсеТипы|ОсновнойСклад|ЗаказПокупателя|Партии"),
     S("object.remove", "Объект без ссылок", [rm("DataProcessor.ЗагрузкаЦен", "object.remove")], no=[r"<DataProcessor>ЗагрузкаЦен</DataProcessor>"], gone="DataProcessor.ЗагрузкаЦен"),
-    S("object.remove", "Общий модуль, который вызывают", [rm("CommonModule.Цены", "object.remove")], refuse="."),
+    S("object.remove", "Общий модуль, который вызывают", [rm("CommonModule.Цены", "object.remove")], refuse="ОчисткаВерсий|Запуск"),
     S("subsystem.create", "Подсистема", [va("Configuration", "subsystem.create", name="Финансы")], [r"<Subsystem>Финансы</Subsystem>"], undo=[rm("Subsystem.Финансы", "object.remove")], see="Subsystem.Финансы"),
     S("childSubsystem.add", "Вложенная подсистема", [it("Subsystem.Склад", "childSubsystem.add", {"name": "Остатки"})], [r"<Name>Остатки</Name>"], undo=[rm("Subsystem.Склад.Subsystem.Остатки", "childSubsystem.remove")], see="Subsystem.Склад.Subsystem.Остатки"),
     S("childSubsystem.remove", "Вложенная подсистема со своей вложенной", [rm("Subsystem.Продажи.Subsystem.Розница", "childSubsystem.remove")], gone="Subsystem.Продажи.Subsystem.Розница"),
@@ -127,8 +128,8 @@ SCEN: list[S] = [
     S("relation.add", "Ввод на основании", [va("Document.Оплата", "relation.add", relation="basedOn", targets=[{"metadataPath": "Document.ЗаказПокупателя"}])], [r"<BasedOn>.*Document\.ЗаказПокупателя"], undo=[va("Document.Оплата", "relation.remove", relation="basedOn", targets=[{"metadataPath": "Document.ЗаказПокупателя"}])]),
     S("relation.remove", "Ввод на основании убран", [va(DOC, "relation.remove", relation="basedOn", targets=[{"metadataPath": "Catalog.Договоры"}])], no=[r"<BasedOn>.*Catalog\.Договоры"]),
     S("relation.replace", "Ввод на основании заменён целиком", [va(DOC, "relation.replace", relation="basedOn", targets=[{"metadataPath": "Document.Оплата"}])], [r"<BasedOn>.*Document\.Оплата"], no=[r"<BasedOn>(?:(?!</BasedOn>).)*Catalog\.Договоры"]),
-    S("supportRule.set", "Правило поддержки без файла поставки", [va(CAT, "supportRule.set", rule="editable")], refuse="."),
-    S("supportCapability.set", "Возможность изменения без поддержки", [va("Configuration", "supportCapability.set", enabled=True)], refuse="."),
+    S("supportRule.set", "Правило поддержки без файла поставки", [va(CAT, "supportRule.set", rule="editable")], refuse=r"(?i)\bsupport\b|поддержк|ParentConfigurations"),
+    S("supportCapability.set", "Возможность изменения без поддержки", [va("Configuration", "supportCapability.set", enabled=True)], refuse=r"(?i)\bsupport\b|поддержк|ParentConfigurations"),
     S("panels.set", "Панели приложения", [va("Configuration", "panels.set", top=["open"], left=["sections"])], [r"."]),
     S("homePage.set", "Начальная страница", [va("Configuration", "homePage.set", template="OneColumn", left=[{"form": "main:CommonForm.ФормаВопроса"}])], [r"ФормаВопроса"]),
     S("help.create", "Справка объекта, у которого есть модули", [va(CAT, "help.create", lang="ru")], [r"<Page>ru</Page>"]),
@@ -154,7 +155,7 @@ SCEN: list[S] = [
     S("code.insert", "Метод после другого метода", [("CommonModule.Цены.Method.Курс", "code.insert", {"text": "Процедура Новая() Экспорт\nКонецПроцедуры\n", "position": "after"})], [r"Функция Курс.*КонецФункции.*Процедура Новая"], see="CommonModule.Цены.Method.Новая"),
     S("code.replace", "Замена фрагмента", [("CommonModule.ОбщегоНазначения", "code.replace", {"text": "Окр(Значение, 3)", "selector": {"anchor": "Окр(Значение, 2)"}})], [r"Окр\(Значение, 3\)"], undo=[("CommonModule.ОбщегоНазначения", "code.replace", {"text": "Окр(Значение, 2)", "selector": {"anchor": "Окр(Значение, 3)"}})]),
     S("code.replace", "Тело метода целиком", [("CommonModule.Цены.Method.Курс.Body", "code.replace", {"text": "Функция Курс(Знач Валюта) Экспорт\n\tВозврат 7;\nКонецФункции\n"})], [r"Возврат 7;"]),
-    S("code.replace", "Незакрытая процедура", [("CommonModule.Цены.Method.Курс.Body", "code.replace", {"text": "Функция Курс(Знач Валюта) Экспорт\n\tВозврат 7;\n"})], refuse="."),
+    S("code.replace", "Незакрытая процедура", [("CommonModule.Цены.Method.Курс.Body", "code.replace", {"text": "Функция Курс(Знач Валюта) Экспорт\n\tВозврат 7;\n"})], refuse="(?i)syntax|pars|синтакс|токен"),
     # макеты и СКД
     *(S("template.add", f"Макет: {t}", [it(CAT, "template.add", {"name": "Новый", "templateType": t})], [r"<Template>Новый</Template>"], undo=[rm(f"{CAT}.Template.Новый", "template.remove")], see=f"{CAT}.Template.Новый") for t in ("SpreadsheetDocument", "DataCompositionSchema")),
     S("template.set", "Синоним макета", [va(f"{CAT}.Template.Карточка", "template.set", synonym=RU)], [r"Проверка"]),
@@ -162,7 +163,7 @@ SCEN: list[S] = [
     S("template.remove", "Основная схема отчёта", [rm(REP, "template.remove")], no=[r"<MainDataCompositionSchema>Report"]),
     S("dataSource.add", "Источник данных", [it(REP, "dataSource.add", {"name": "Внешний"})], [r"<name[^>]*>Внешний</name>"], undo=[rm(f"{REP}.DataSource.Внешний", "dataSource.remove")], see=f"{REP}.DataSource.Внешний"),
     S("dataSource.set", "Вид источника", [va(f"{REP}.DataSource.ИсточникДанных1", "dataSource.set", kind="External")], [r"<dataSourceType[^>]*>External</dataSourceType>"]),
-    S("dataSource.remove", "Источник, который использует набор", [rm(f"{REP}.DataSource.ИсточникДанных1", "dataSource.remove")], refuse="."),
+    S("dataSource.remove", "Источник, который использует набор", [rm(f"{REP}.DataSource.ИсточникДанных1", "dataSource.remove")], refuse="(?i)dataset|Продажи|набор"),
     S("dataSet.add", "Набор-запрос", [it(REP, "dataSet.add", {"name": "Остатки", "kind": "Query", "dataSource": "ИсточникДанных1", "query": "ВЫБРАТЬ 1 КАК Сумма"})], [r"<name[^>]*>Остатки</name>", r"ВЫБРАТЬ 1 КАК Сумма"], undo=[rm(f"{REP}.DataSet.Остатки", "dataSet.remove")], see=f"{REP}.DataSet.Остатки"),
     S("dataSet.set", "Автозаполнение полей", [va(f"{REP}.DataSet.Продажи", "dataSet.set", autoFillFields=False)], [r"<autoFillFields[^>]*>false</autoFillFields>"]),
     S("dataSet.remove", "Набор", [rm(f"{REP}.DataSet.Продажи", "dataSet.remove")], no=[r"<name[^>]*>Продажи</name>"], gone=f"{REP}.DataSet.Продажи"),
@@ -252,7 +253,7 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
             new = problems({p: d for p, d in {**b.was, **current(b)}.items() if d is not None}, root) - base
             lab.add(cid, title, False, cause="write-not-refused", sev="crit" if new else "major", call=c, expected=f"отказ, который называет причину ({s.refuse})", actual="записано. " + "\n".join(sorted(new)[:6]), **kw)
         else:
-            lab.add(cid, title, bool(re.search(s.refuse, text)), cause="refusal-vague", call=c, expected=f"отказ называет причину ({s.refuse})", **kw)
+            lab.add(cid, title, c.says(s.refuse), cause="refusal-vague", call=c, expected=f"отказ называет причину ({s.refuse})", **kw)
         return
     if not lab.add(cid, f"{title} - план принят", c.ok and bool(token), sev="crit", cause="op-refused", call=c, expected="план с executionToken", **kw):
         return
@@ -270,8 +271,10 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
     text = "\n".join((v or b"").decode("utf-8", "replace") for v in now.values())
     bad = [f"нет: {p}" for p in s.has if not re.search(p, text, re.S)] + [f"осталось: {p}" for p in s.no if re.search(p, text, re.S)]
     lab.add(f"{cid}.xml", f"{title} - результат в файлах", not bad and bool(now or s.undo == []), sev="crit", cause="write-wrong", call=x, expected=s.has + [f"без {n}" for n in s.no], actual="\n".join(bad) + f"\nизменены: {sorted(now)}", **kw)
-    extra = stray(s, {p: b.was.get(p) for p in now}, now)
-    lab.add(f"{cid}.only", f"{title} - остальное в файлах прежнее", not extra, sev="crit", cause="stray-change", call=x, expected="изменено только названное в операции", actual="пропало или изменилось: " + "\n".join(extra[:8]), **kw)
+    source = {(a.get("values") or {}).get("from", "").partition(":")[2] for _, _, a in s.do} - {""}    # у копии состав тот же, что у образца
+    origin = "\n".join(v.decode("utf-8", "replace") for p, v in b.was.items() if v and p.startswith(root) and p.endswith(".xml") and owner(p[len(root):]) in source)
+    extra = stray(s, {p: b.was.get(p) for p in now}, now, origin)
+    lab.add(f"{cid}.only", f"{title} - соседнее в файлах прежнее, лишнего нет", not extra, sev="crit", cause="stray-change", call=x, expected="соседнее прежнее, новые части названы в операции", actual="в операции не названо: " + "\n".join(extra[:8]), **kw)
     if not bad:
         added = "\n".join("\n".join(set((v or b"").decode("utf-8", "replace").split("\n")) - set((b.was.get(p) or b"").decode("utf-8", "replace").split("\n"))) for p, v in now.items()) + "\n".join(now)
         with lab.lock:
@@ -284,7 +287,7 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
     for a, want in ((s.see, True), (s.gone, False)):
         if a:
             v = lab.view(qualify(set_, a), b.server)
-            lab.add(f"{cid}.view", f"{title} - " + ("новый узел читается" if want else "удалённого узла больше нет"), v.ok == want, cause="write-not-seen", call=v, expected="ok: true" if want else "not_found", **{**kw, "area": "answer"})
+            lab.add(f"{cid}.view", f"{title} - " + ("новый узел читается" if want else "удалённого узла больше нет"), v.ok if want else v.says(f"(?i)not.?found|{a.split('.')[-1]}"), cause="write-not-seen", call=v, expected="ok: true" if want else "not_found", **{**kw, "area": "answer"})
     if s.undo:
         ops = [{"op": o, "args": {**a, "at": qualify(set_, t)}} for t, o, a in s.undo]
         u, token = b.plan(lab, qualify(set_, s.undo[0][0]), ops)
@@ -297,8 +300,20 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
 XML = {"required": "FillChecking", "kind": "dataSourceType", "rls": "restrictionByCondition"}
 
 
-def stray(s: S, was: dict[str, bytes | None], now: dict[str, bytes | None]) -> list[str]:
-    """Что пропало из файлов или изменилось в них сверх названного в операциях. Сравнивается всё, что было до записи."""
+def parts(lines: Iterable[str]) -> set[str]:
+    """Названные части файлов: «файл:/путь/Тег[Имя]». Строка состава, как <Form>Имя</Form>, - тоже часть."""
+    out = set()
+    for x in lines:
+        at, _, value = x.partition(" = ")
+        if re.search(r"/ChildObjects/\w+$", at) and (name := value.partition("|")[0]):
+            at += f"[{name}]"
+        out |= {at[:m.end()] for m in re.finditer(r"\[[^\]]+\]", at)}
+    return out
+
+
+def stray(s: S, was: dict[str, bytes | None], now: dict[str, bytes | None], origin: str = "") -> list[str]:
+    """Что в файлах пропало, изменилось или появилось сверх названного в операциях. Сравнивается всё, что было до записи,
+    и каждая новая часть с именем: реквизит, форма, элемент, метод. origin - описание объекта, с которого снята копия."""
     old, new = (sum((facts(p, d) for p, d in files.items()), Counter()) for files in (was, now))
     said = [s.also] if s.also else []
 
@@ -318,7 +333,15 @@ def stray(s: S, was: dict[str, bytes | None], now: dict[str, bytes | None]) -> l
         said.append(rf"\[{name}\]/{noun}\b")
         said += [rf"[\[/. ]{re.escape(w)}([\]/.|]|$)" if re.fullmatch(r"[\w.]+", w) else re.escape(w) for w in words(args)]
     filled = {x.split(" = ")[0].rpartition("/")[0] + " = |" for x in new}    # пустой раздел, в котором появился первый элемент
-    return sorted(x[:300] for x in old - new if x not in filled and not any(re.search(r, x, re.I) for r in said))
+    out = sorted(x[:300] for x in old - new if x not in filled and not any(re.search(r, x, re.I) for r in said))
+    have, known = parts(old), repr(s[2:]) + origin
+    for x in sorted(parts(new) - have):
+        up, _, name = x[:-1].rpartition("[")
+        above, file = up[:up.rfind("]") + 1], x.split(":/")[0]
+        inside = above not in have if above else not was.get(file)    # внутри новой части или нового файла: их наполняет сама операция
+        if (not inside or re.search(r"/ChildObjects/\w+$", up)) and not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", known):
+            out.append(f"появилось: {x[:300]}")
+    return out
 
 
 def passed(args: dict[str, Any]) -> list[tuple[str, Any]]:

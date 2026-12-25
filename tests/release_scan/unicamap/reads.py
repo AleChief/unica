@@ -24,22 +24,26 @@ SECTIONS = {"Attribute": "Attribute", "TabularSection": "TabularSection", "Dimen
 KIND = {"xs:string": "string", "xs:decimal": "number", "xs:boolean": "boolean", "xs:dateTime": "date", "v8:UUID": "uuid", "v8:ValueStorage": "valueStorage"}
 
 
+# разделы карточки, внутри которых лежат свойства самого объекта. Любой другой раздел - сведение о чём-то ещё: автор, история
+INNER = ("properties", "forms", "declaration", "commonModule")
+
+
 def deep(v: Any) -> dict[str, Any]:
-    """Все поля ответа одним уровнем, без учёта регистра первой буквы."""
+    """Все свойства объекта одним уровнем, без учёта регистра первой буквы."""
     out: dict[str, Any] = {}
     if isinstance(v, dict):
         for k, x in v.items():
-            if isinstance(x, dict) and k not in ("support",):
+            if k in INNER:
                 out |= deep(x)
             out.setdefault(k.lower(), x)
     return out
 
 
 def spread(v: Any) -> Iterator[tuple[str, Any]]:
-    """Те же поля, но каждое столько раз, сколько оно показано."""
+    """Те же свойства, но каждое столько раз, сколько оно показано."""
     if isinstance(v, dict):
         for k, x in v.items():
-            if k not in ("support",):
+            if k in INNER:
                 yield from spread(x)
             yield k.lower(), x
 
@@ -99,6 +103,15 @@ def agree(a: Any, b: Any) -> bool:
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(map(agree, a, b))
     return a == b
+
+
+def twigs(at: str, a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
+    """Ветви узла at в строке списка и в карточке сходятся: общие не противоречат, известные эталону есть в обеих.
+    Новая ветвь может быть только в одной из них."""
+    left, right = ({str(x.get("at")): x for x in y} for y in (a, b))
+    known = {*SECTIONS.values(), "Module"}
+    return len(left) + len(right) == len(a) + len(b) and all(
+        re.fullmatch(re.escape(at) + r"\.\w+", k) and (agree(left[k], right[k]) if k in left and k in right else k.split(".")[-1] not in known) for k in left | right)
 
 
 # сколько модулей платформа допускает у объекта: ветвь Module считает возможные, а не записанные
@@ -266,7 +279,7 @@ def branch(lab: Lab, pre: str, o: Node, k: str, nodes: list[Node], counts: dict[
         c = part(lab, f"{tid}.{n.name}", n, i)
         if c.ok:
             stray.extend(branches(n, i["at"], c, {}))
-            stray.extend(f"{i['at']}: ветви в списке {i['branches']}, в карточке {c.data.get('branches')}" for _ in "1" if not agree(i.get("branches", c.data.get("branches")), c.data.get("branches")))
+            stray.extend(f"{i['at']}: ветви в списке {i['branches']}, в карточке {c.data.get('branches')}" for _ in "1" if "branches" in i and not twigs(i["at"], i["branches"] or [], c.data.get("branches") or []))
             card, got = c.data.get("props") or {}, deep(c.data.get("props"))
             stray.extend(f"{i['at']}: {x} {got[x.lower()]!r}, в выгрузке {v!r}" for x, v in n.scalars().items() if x not in ("Name", "Synonym", "FillValue") and x.lower() in got and not same(v, got[x.lower()]))
             stray.extend(f"{i['at']}: {x} в списке {v!r}, в карточке {card[x]!r}" for x, v in (i.get("props") or {}).items() if x in card and not agree(v, card[x]))

@@ -26,8 +26,9 @@ SHORTAGE = re.compile(r"(?i)(warnings|hints?|limits|diagnostics|errors|next|miss
 def hide(text: str) -> str:
     """Без путей этой машины: ответы попадают в карту и в тексты issue."""
     text = re.sub(r'(?<=")(?:[A-Za-z]:|/)[^"\n]*?unica-map-\w+(?:[/\\]+[\w-]+)?', "~", text)    # в кавычках путь может быть с пробелами
-    text = re.sub(r"[^\s\"'`(<>]*unica-map-\w+(?:[/\\]+[\w-]+)?", "~", text)
-    return re.sub(r"[^\s\"'`(<>]*[/\\]unica-\d+\.\d+\.\d+[/\\]", "…/", text)
+    # дальше слово берётся только с начала: из середины длинного слова поиск начинался бы на каждом знаке
+    text = re.sub(r"(?<![^\s\"'`(<>])[^\s\"'`(<>]*unica-map-\w+(?:[/\\]+[\w-]+)?", "~", text)
+    return re.sub(r"(?<![^\s\"'`(<>])[^\s\"'`(<>]*[/\\]unica-\d+\.\d+\.\d+[/\\]", "…/", text)
 
 
 def norm(text: str) -> str:
@@ -58,6 +59,10 @@ class Call:
     @property
     def code(self) -> str:
         return next((d.get("code", "") for d in self.r.get("diagnostics") or []), "")
+
+    def says(self, what: str) -> bool:
+        """Отказ по делу: назвал то, из-за чего отказал. «Внутренняя ошибка» - тоже отказ, но не тот, которого ждут."""
+        return not self.ok and bool(re.search(what, f"{self.r.get('summary')}{self.r.get('diagnostics')}"))
 
 
 def fields(o: Any, at: str = "") -> set[str]:
