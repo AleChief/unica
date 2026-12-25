@@ -524,6 +524,8 @@ class Processes(unittest.TestCase):
             with mock.patch.object(server, "PAUSE", 0), self.server(body) as s:
                 self.assertTrue(s.call("view", {})["ok"], refusal)
             self.assertEqual(self.lab.repeated, 2 * n)
+        for code, again in (("submit_not_delivered", True), ("outcome_uncertain", False), ("receipt_pending", False)):
+            self.assertEqual(server.busy({"ok": False, "_rpc": {"code": -32000, "message": "", "data": {"code": code}}}), again, "повторять можно, только если вызов не выполнялся")
 
     def test_late_daemon_is_not_a_crash(self) -> None:
         """Сервер вышел, не дождавшись своего демона: запускается ещё раз, а упавший по другой причине - нет."""

@@ -202,7 +202,7 @@ def command(argv: list[str], env: dict[str, str], cwd: Path, timeout: float = 60
 def busy(r: dict[str, Any]) -> bool:
     """Машина занята, и демон не успел: вызов не выполнен, и отказ сам просит его повторить."""
     data = (r.get("_rpc") or {}).get("data")
-    return any(isinstance(d, dict) and (d.get("code") == "task_transport_failed" or d.get("detailCode") == "backend_busy") for d in [data, *(r.get("diagnostics") or [])]) or starved(str(r.get("summary")))
+    return any(isinstance(d, dict) and (d.get("code") in ("task_transport_failed", "submit_not_delivered") or d.get("detailCode") == "backend_busy") for d in [data, *(r.get("diagnostics") or [])]) or starved(str(r.get("summary")))
 
 
 def unheard(r: dict[str, Any]) -> bool:
