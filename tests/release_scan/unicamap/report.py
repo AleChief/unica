@@ -69,6 +69,7 @@ def build(lab: Lab, static: dict[str, Any], version: str, seconds: float, **more
               for n, u in sorted(lab.schema.items())}
     return {"format": 1, "version": version, "version_line": f"unica {version}", "platform": f"{platform.system()} {platform.machine()}", "date": datetime.datetime.now().astimezone().isoformat(timespec="minutes"),
             "seconds": round(seconds, 1), "calls": lab.count, "schema": schema, "static": static, "checks": sorted(lab.checks, key=lambda c: c["id"]), "answers": lab.snap,
+            "took": {u: {p: sorted(lab.took[u][p])[:50] for p in sorted(lab.took[u])} for u in sorted(lab.took)},    # значений бывает много, а чтобы заметить сужение, хватит и части
             "shapes": {k: [tool, None if got is None else sorted(got)] for k, (tool, got) in sorted(lab.shapes.items())}, "done": sorted(lab.done), **more}
 
 
@@ -89,8 +90,39 @@ def accepts(new: str, old: str) -> bool:
     return bool(more & {"любой"}) or less - ({"integer"} if "number" in more else set()) <= more
 
 
+LIKE = "по образцу "
+
+
+def listed(s: Any) -> list[Any] | None:
+    """Какие строки принимает схема: значения и образцы. None - любую, пустой список - никакую."""
+    if not isinstance(s, dict):
+        return None
+    if "enum" in s or "const" in s:
+        return [v for v in s.get("enum", [s.get("const")]) if v is not None]
+    t = [s["type"]] if isinstance(s.get("type"), str) else s.get("type") or []
+    if t and not {"string", "array"} & {*t} or "string" in (s.get("not") or {}).get("type", "") or not t and "properties" in s:
+        return []
+    if some := s.get("anyOf") or s.get("oneOf"):
+        got = [listed(x) for x in some]
+        every = [v for x in got for v in x or ()]
+        return None if None in got else [v for n, v in enumerate(every) if v not in every[:n]]
+    if "string" not in t and "array" in t:
+        return listed(s.get("items") or {})
+    return [LIKE + s["pattern"]] if "pattern" in s and "array" not in t else None
+
+
 def enum(s: dict[str, Any]) -> list[Any]:
-    return s.get("enum") or (s.get("items") or {}).get("enum") or []
+    """Список значений, в том числе из ветвей anyOf. Пусто - списка нет или годится и любая другая строка."""
+    got = listed(s) or []
+    return got if any(not str(v).startswith(LIKE) for v in got) else []
+
+
+def fits(v: Any, among: list[Any]) -> bool:
+    """Значение есть в списке или подходит под образец из него."""
+    try:
+        return v in among or any(re.search(x.removeprefix(LIKE), v) for x in among if isinstance(v, str) and str(x).startswith(LIKE))
+    except re.error:    # образец записан не так, как принято в Python: судить не берёмся
+        return True
 
 
 # ─────────────────────────── сравнение версий ───────────────────────────────
@@ -152,7 +184,7 @@ def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
 
 def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]]:
     """Поля, которых больше нет ни в одном ответе инструмента. Сравниваются одинаковые вызовы, удачные в обеих версиях."""
-    lacks = {*old.get("lacks", ()), *new.get("lacks", ())}    # без движка короче словарь операций запуска и сведения о самих движках
+    lacks = new.get("lacks", ())    # без движка короче словарь операций запуска и сведения о самих движках
     apart = [x for x, gone in (("run data.operations[]", "v8-runner" in lacks), ("view data.dependencies[]", lacks)) if gone]
     have: dict[str, tuple[set[str], set[str]]] = {}
     for key in old["shapes"].keys() & new["shapes"].keys():
@@ -190,10 +222,11 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
             else:
                 for key, title in (("type", "тип"), ("enum", "список значений"), ("description", "описание")):
                     if m[key] != n[key]:
-                        lost = [v for v in m["enum"] if v not in n["enum"]] if key == "enum" and n["enum"] else []
-                        closed = key == "enum" and not m["enum"]    # подходило любое значение, а теперь только из списка
-                        what = "больше не принимает: " + ", ".join(map(str, lost)) if lost else "теперь принимает только: " + ", ".join(map(str, n["enum"])) if closed else f"изменилось: {title}"
-                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" and not accepts(n[key], m[key]) or bool(lost) or closed, "old": m[key], "new": n[key]})
+                        # Не было списка - ещё не значит, что годилось любое значение: чужое могли отклонять и раньше. Поэтому к списку добавлено то, что прошлая версия приняла.
+                        had = dict.fromkeys([*(v for v in m["enum"] if not str(v).startswith(LIKE)), *old.get("took", {}).get(t, {}).get(p, [])])
+                        lost = [v for v in had if not fits(v, n["enum"])] if key == "enum" and n["enum"] else []
+                        what = "больше не принимает: " + ", ".join(map(str, lost[:6])) if lost else f"появился список значений: {', '.join(map(str, n['enum'][:6]))}" if key == "enum" and not m["enum"] else f"изменилось: {title}"
+                        schema.append({"tool": t, "param": p, "what": what, "bad": key == "type" and not accepts(n[key], m[key]) or bool(lost), "old": m[key], "new": n[key]})
         for p in sorted(set(x["required"]) ^ set(y["required"])):
             if p in x["params"] and p in y["params"]:
                 schema.append({"tool": t, "param": p, "what": "стал обязательным" if p in y["required"] else "больше не обязателен", "bad": p in y["required"]})
@@ -259,6 +292,7 @@ def summary(rep: dict[str, Any], diff: dict[str, Any] | None) -> str:
             tools[k] = tools.get(k, 0) + 1
         for k, v in sorted(tools.items(), key=lambda x: -x[1]):
             lines.append(f"  отвалилось  {k}: {v}")
+        lines += [f"  в схеме     {s['id'].removeprefix('schema.')}: {s['what']}" for s in diff["schema"] if s["what"].startswith("появился список")]
     for i in verdict["down"]:
         lines.append(f"  сервер упал  {i}: {by[i]['title']}. {by[i].get('note', '')}".rstrip())
         lines += [f"    {x}" for x in by[i].get("actual", "")[-600:].splitlines()[-8:]]

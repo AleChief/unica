@@ -4,15 +4,15 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple
 
 from .bench import Bench, Pool, facts
 from .integrity import problems
-from .lab import Lab
+from .lab import Lab, passed
 from .sweep import contract, fields
 from .truth import FOLDER
+from .units import params_of
 
 STR = {"variants": [{"kind": "string", "length": 50, "allowedLength": "variable"}]}
 NUM = {"variants": [{"kind": "number", "digits": 15, "fraction": 2, "sign": "any"}]}
@@ -222,7 +222,7 @@ def run(lab: Lab, pool: Pool) -> None:
     def contracts(op: str) -> None:
         u = lab.schema[op]
         c = contract(lab, u["at"], op)
-        u["fields"] = fields(c) or fields(c, "items") or {k: v for k, v in ((c.get("argsSchema") or {}).get("properties") or {}).items() if k not in ("at",)}
+        u["fields"] = fields(c) or fields(c, "items") or {k: v for k, v in params_of(c.get("argsSchema")).items() if k not in ("at",)}
         u["about"] = c.get("effect", "")
     with ThreadPoolExecutor(len(pool.all)) as ex:
         list(ex.map(lambda op: lab.safe(f"contract.{op}", contracts, op), dict.fromkeys(j[3].op for j in jobs if j[3].op != "props.set")))
@@ -300,14 +300,15 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
 XML = {"required": "FillChecking", "kind": "dataSourceType", "rls": "restrictionByCondition"}
 
 
-def parts(lines: Iterable[str]) -> set[str]:
-    """Названные части файлов: «файл:/путь/Тег[Имя]». Строка состава, как <Form>Имя</Form>, - тоже часть."""
-    out = set()
-    for x in lines:
+def parts(lines: Counter[str]) -> Counter[str]:
+    """Сколько раз записана каждая часть с именем: «файл:/путь/Тег[Имя]». Строка состава, как <Form>Имя</Form>, - тоже часть."""
+    out: Counter[str] = Counter()
+    for x, n in lines.items():
         at, _, value = x.partition(" = ")
         if re.search(r"/ChildObjects/\w+$", at) and (name := value.partition("|")[0]):
             at += f"[{name}]"
-        out |= {at[:m.end()] for m in re.finditer(r"\[[^\]]+\]", at)}
+        if at.endswith("]") and (value == "|" or ".bsl:" not in at):    # в модуле под именем метода записаны и все его строки
+            out[at] += n
     return out
 
 
@@ -325,7 +326,10 @@ def stray(s: S, was: dict[str, bytes | None], now: dict[str, bytes | None], orig
             continue
         name = re.escape(p[-2 if len(p) % 2 else -1]) if len(p) > 1 else r"\w+"
         if fresh := (args.get("values") or {}).get("newName"):    # переименование: смотрим, что осталось под прежним именем
-            new = Counter({re.sub(rf"\b{fresh}\b", name, x): n for x, n in new.items()})
+            back: Counter[str] = Counter()
+            for x, n in new.items():
+                back[re.sub(rf"\b{fresh}\b", name, x)] += n
+            new = back
         if len(p) > 2 and verb in ("remove", "move", "replace") or op == "object.remove":    # элемент целиком и ссылки на него
             said.append(rf"[\[/. ]{name}([\]/.|]|$)")
         for key in (XML.get(k, k) for k, _ in passed(args)):
@@ -335,19 +339,15 @@ def stray(s: S, was: dict[str, bytes | None], now: dict[str, bytes | None], orig
     filled = {x.split(" = ")[0].rpartition("/")[0] + " = |" for x in new}    # пустой раздел, в котором появился первый элемент
     out = sorted(x[:300] for x in old - new if x not in filled and not any(re.search(r, x, re.I) for r in said))
     have, known = parts(old), repr(s[2:]) + origin
-    for x in sorted(parts(new) - have):
+    for x, n in sorted((parts(new) - have).items()):
         up, _, name = x[:-1].rpartition("[")
         above, file = up[:up.rfind("]") + 1], x.split(":/")[0]
         inside = above not in have if above else not was.get(file)    # внутри новой части или нового файла: их наполняет сама операция
-        if (not inside or re.search(r"/ChildObjects/\w+$", up)) and not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", known):
+        if have[x] or n > 1:
+            out.append(f"записано не один раз: {x[:300]}")
+        elif (not inside or re.search(r"/ChildObjects/\w+$", up)) and not re.search(rf"(?<!\w){re.escape(name)}(?!\w)", known):
             out.append(f"появилось: {x[:300]}")
     return out
-
-
-def passed(args: dict[str, Any]) -> list[tuple[str, Any]]:
-    """Параметры операции и их значения: из items, values или прямо из args."""
-    out = [(k, v) for k, v in args.items() if k not in ("items", "values", "at")]
-    return out + [(k, v) for x in [args.get("values") or {}, *(args.get("items") or [])] if isinstance(x, dict) for k, v in x.items()]
 
 
 def visible(name: str, v: Any, added: str) -> bool:

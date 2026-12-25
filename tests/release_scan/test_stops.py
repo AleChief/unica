@@ -25,7 +25,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import scan  # noqa: E402
-from unicamap import bench, cli, extras, finds, integrity, params, reads, release, report, selftest, server, static_rs, writes  # noqa: E402
+from unicamap import bench, cli, extras, finds, integrity, params, reads, release, report, selftest, server, static_rs, units, writes  # noqa: E402
 from unicamap.lab import Call, Lab, fields, hide, label, norm, shape  # noqa: E402
 from unicamap.server import REFERENCE, Down, Server, clean_env, command, working  # noqa: E402
 from unicamap.truth import Dump  # noqa: E402
@@ -144,9 +144,36 @@ class Stops(unittest.TestCase):
         now["enum"] = ["a"]
         self.assertEqual(self.why(), {"schema.t.tz": "больше не принимает: b"})
         was["enum"], now["enum"] = [], ["a", "b"]
-        self.assertEqual(self.why(), {"schema.t.tz": "теперь принимает только: a, b"}, "подходила любая строка")
+        self.assertEqual(self.why(), {}, "чужое значение могли отклонять и раньше")
+        self.assertIn("t.tz: появился список значений: a, b", report.summary(self.new, report.compare(self.new, self.old)))
+        self.old["took"] = {"t": {"tz": ["a", "в"]}}
+        self.assertEqual(self.why(), {"schema.t.tz": "больше не принимает: в"}, "прошлая версия это значение приняла")
+        now["enum"].append(report.LIKE + "^[а-я]$")
+        self.assertEqual(self.why(), {})
         was["enum"], now["enum"] = ["a"], []
         self.assertEqual(self.why(), {}, "теперь подходит любая строка")
+
+    def test_enum_inside(self) -> None:
+        """Список значений виден и в ветвях anyOf, и по ссылке. Если хоть одна ветвь берёт любую строку, списка нет."""
+        some, text = {"type": "string", "enum": ["a", "b"]}, {"type": "string"}
+        for s, want in (({"anyOf": [some, {"type": "null"}]}, ["a", "b"]), ({"oneOf": [{"const": "a"}, {"const": "b"}, {"const": None}]}, ["a", "b"]), ({"anyOf": [some, {"not": text}]}, ["a", "b"]),
+                        ({"type": "array", "items": {"anyOf": [some, {"type": "array", "items": some}]}}, ["a", "b"]), ({"anyOf": [{"type": "string", "pattern": "^#"}, some]}, [report.LIKE + "^#", "a", "b"]),
+                        ({"anyOf": [some, {"$ref": "#/$defs/more"}]}, ["a", "b", "c"]), ({"type": "string", "enum": ["a", None]}, ["a"]), ({"anyOf": [some, text]}, []), ({"anyOf": [{"type": "number"}, text]}, []),
+                        ({"type": ["string", "null"]}, []), ({"type": "array", "items": text}, []), ({"type": "string", "pattern": "^#"}, []), ({"type": "integer"}, []), ({}, [])):
+            with self.subTest(s):
+                self.assertEqual(report.enum(units.params_of({"properties": {"p": s}, "$defs": {"more": {"enum": ["c"]}}})["p"]), want)
+
+    def test_accepted_values(self) -> None:
+        """В отчёт идут строки из удачных вызовов: у инструмента, у операции записи и у операции запуска."""
+        lab = Lab([])
+        lab.s = mock.Mock(call=lambda tool, args, timeout: {"ok": args.get("kind") != "Чужой"})
+        for tool, args in (("search", {"query": "x", "kind": "Catalog"}), ("search", {"query": "x", "kind": "Чужой"}), ("search", {"query": "x", "role": "нет"}), ("run", {"op": "make", "args": {"output": "a.cf"}}),
+                           ("apply", {"ops": [{"op": "panels.set", "args": {"at": "main:Configuration", "values": {"top": ["open", ["sections"]]}}}, {"op": "props.set", "args": {"at": "main:Catalog.Склады", "values": {"Hierarchical": True, "CodeType": "Number"}}},
+                                              {"op": "item.add", "args": {"at": "main:CommonForm.Ф", "items": [{"type": "Button", "name": "К"}]}}]})):
+            lab.call(tool, args)
+        took = report.build(lab, {"tools": {}}, "1.0.0", 1)["took"]
+        self.assertEqual({u: took[u] for u in took if u != "apply"}, {"search": {"kind": ["Catalog"], "query": ["x"]}, "run": {"op": ["make"]}, "run make": {"output": ["a.cf"]}, "panels.set": {"top": ["open", "sections"]},
+                                                                      "props.set Catalog": {"CodeType": ["Number"]}, "item.add": {"name": ["К"], "type": ["Button"]}, "item.add Button": {"name": ["К"], "type": ["Button"]}})
 
     def test_field_gone(self) -> None:
         for left, want in ((["rows", "rows[].path"], {"field.t.rows[].line"}), (["items"], {"field.t.rows"}), ([], {"field.t.rows"}), (None, set())):    # отказ - дело отдельной проверки
@@ -164,6 +191,8 @@ class Stops(unittest.TestCase):
             with self.subTest(lacks=lacks):
                 self.new["lacks"] = lacks
                 self.assertEqual(set(self.why()), want)
+        self.old["lacks"], self.new["lacks"] = ("bsl-analyzer", "v8-runner"), ()
+        self.assertEqual(set(self.why()), rest | {run, view}, "движка не было у прошлой версии, а у новой он есть")
 
     def test_field_moved_to_another_answer(self) -> None:
         for before, after, want in (((["a"], []), ([], ["a"]), set()), (([], ["a"]), (["a"], []), set()), ((["a"], None), (None, ["a"]), set()), ((["a"], []), ([], []), {"field.t.a"})):
@@ -769,7 +798,7 @@ class Truth(unittest.TestCase):
                     self.assertEqual(self.ask(extras.defects, pool, data=lambda *_, a=answers: {"diagnostics": next(a)}), {"defect.borrowed": want})
         # check отказал: засчитан только отказ, который назвал дефект. Про одинаковые uuid отказ сам по себе не говорит ничего
         for name, say, want in (("xml", "internal error", "fail"), ("xml", "failed to parse Catalogs/Договоры.xml: expected 'Catalog' tag, not 'Каталог' at 135:2", "pass"), ("bsl", "internal error", "fail"),
-                                ("bsl", "BSL structure is unavailable: Неожиданный токен 'Процедура' at line 20, column 1", "pass"), ("uuid", "internal error", "fail")):
+                                ("bsl", "BSL structure is unavailable: Неожиданный токен 'Процедура' at line 20, column 1", "pass"), ("bsl", "Expected EndFunction at line 18", "pass"), ("bsl", "Expected EndFunction at line 3", "fail"), ("uuid", "internal error", "fail")):
             with self.subTest(name, say=say), tempfile.TemporaryDirectory() as tmp:
                 pool = mock.MagicMock(all=[1])
                 pool.take.return_value.__enter__.return_value.ws = server.lay(Path(tmp) / "w")
@@ -848,6 +877,14 @@ class Truth(unittest.TestCase):
             with self.subTest(s.title):
                 self.assertEqual(writes.stray(s, {path: old.encode()}, {path: now.encode()}, origin), [])
                 self.assertIn("Attribute[Лишний]", "".join(writes.stray(s, {path: old.encode()}, {path: now.replace("<ChildObjects>", "<ChildObjects>" + more, 1).encode()}, origin)))
+        # то, что названо, но записано дважды: метод, элемент новой группы и команда, которая осталась и под прежним именем
+        module, form, method = "src/CommonModules/Цены/Ext/Module.bsl", "src/CommonForms/Ф/Ext/Form.xml", "Процедура Новая()\nКонецПроцедуры\n"
+        pages = '<Pages name="Закладки" id="2"/>'
+        for s, file, old, one, two in ((job("code.insert", "Метод в конец"), module, "", method, method * 2), (job("command.set", "Переименование"), path, was, was.replace("ОткрытьДосье", "Досье"), was.replace(command, command + command.replace("ОткрытьДосье", "Досье"))),
+                                       (job("item.add", "Группа, страницы"), form, "<Form><ChildItems/></Form>", *(f'<Form><ChildItems><UsualGroup name="Подвал"><ChildItems>{x}</ChildItems></UsualGroup></ChildItems></Form>' for x in (pages, pages * 2)))):
+            with self.subTest(s.title, twice=True):
+                self.assertEqual(writes.stray(s, {file: old.encode()}, {file: one.encode()}), [])
+                self.assertIn("записано не один раз", "".join(writes.stray(s, {file: old.encode()}, {file: two.encode()})))
         code = "Процедура А()\n\tБ = 1;\nКонецПроцедуры\n\nПроцедура В()\n\tГ = 1;\nКонецПроцедуры\n"
         self.assertEqual(bench.facts("a.bsl", code.encode()) - bench.facts("a.bsl", code.replace("\tГ = 1;\n", "").encode()), {"a.bsl:/[В] = \tГ = 1;|": 1})
 
@@ -896,6 +933,13 @@ class Truth(unittest.TestCase):
                                ("code.replace", "Незакрытая", "text makes the BSL module unparsable: Неожиданный токен 'Процедура' at line 18, column 1"), ("dataSource.remove", "Источник", "dataSource is still referenced by a dataset")):
             with self.subTest(op, title=title):
                 self.assertEqual(write(next(s for s in refused if s.op == op and s.title.startswith(title)), Call("apply", {}, {"ok": False, "summary": say})), "pass")
+        for say, want in (("make failed: internal error", "fail"), ("make output must be non-empty text", "pass"), ("no infobase is selected", "pass")):
+            answers = iter([Call("run", {}, {"ok": True, "data": {"operations": [{"op": "make", "execution": "previewApply", "argsSchema": {"properties": {"output": {}}}}]}}), Call("run", {}, {"ok": False, "summary": say, "diagnostics": [{"code": "bad_value"}]})])
+            lab = Lab([])
+            lab.s = mock.Mock(ask=lambda *_: {}, plugin=mock.Mock(runner=True))
+            with self.subTest(say), mock.patch.object(lab, "call", lambda tool, args, *_, **__: next(answers, crash) if tool == "run" else crash):
+                lab.safe("service", extras.service, lab, mock.MagicMock())
+                self.assertEqual({c["status"] for c in lab.checks if c["id"] == "run.make"}, {want})
         lab = Lab([])
         lab.s = mock.Mock(ask=lambda *_: crash.r, plugin=mock.Mock(runner=False))
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(lab, "call", lambda *_, **__: crash):

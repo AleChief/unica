@@ -93,7 +93,8 @@ def delta(a: bytes | None, b: bytes | None) -> dict[str, tuple[str | None, str |
 
 
 def facts(path: str, data: bytes | None) -> Counter[str]:
-    """Всё, что сказано в файле, строками «файл:/путь = значение». Порядок и номера не важны: соседи различаются именем и значением."""
+    """Всё, что сказано в файле, строками «файл:/путь = значение». Порядок и номера не важны: соседи различаются именем и значением.
+    У каждой части с именем есть своя строка «файл:/путь/Тег[Имя] = …»: по ней видно, сколько раз часть записана."""
     out: Counter[str] = Counter()
 
     def go(e: ET.Element, at: str) -> None:
@@ -101,7 +102,7 @@ def facts(path: str, data: bytes | None) -> Counter[str]:
             inside = [x for p in (k.find("{*}Properties"), k) if p is not None for x in p]
             name = k.get("name") or next((x.text for x in inside if x.tag.rsplit("}", 1)[-1] in ("Name", "name", "dataPath")), "") if not k.tag.endswith("}Properties") else ""
             here, own = f"{at}/{k.tag.rsplit('}', 1)[-1]}" + (f"[{name}]" if name else ""), " ".join(f"{a.rsplit('}', 1)[-1]}={v}" for a, v in sorted(k.attrib.items()))
-            if own or not len(k):
+            if own or name or not len(k):
                 out[f"{path}:{here} = {(k.text or '').strip()}|{own}"] += 1
             go(k, here)
     if (root := tree(data)) is not None:
@@ -114,6 +115,7 @@ def facts(path: str, data: bytes | None) -> Counter[str]:
             while top and re.match(r"\s*(//|&)", rows[top - 1]):
                 top -= 1
             whose |= dict.fromkeys(range(top, m["last"] + 1), m["name"])
+            out[f"{path}:/[{m['name']}] = |"] += 1
         out.update(f"{path}:/[{whose.get(n, '')}] = {x}|" for n, x in enumerate(rows) if x.strip())
     elif data:
         out[f"{path}: = {hash(data)}|"] += 1

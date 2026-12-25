@@ -12,6 +12,7 @@ from .bench import Bench, Pool
 from .lab import Lab, time_left
 from .server import working
 from .truth import Dump
+from .units import params_of
 
 
 class D(NamedTuple):
@@ -42,7 +43,7 @@ DEFECTS = [
     D("subsystem", "В подсистеме несуществующий объект", "Subsystems/Склад.xml", r"Catalog\.Склады<", "Catalog.НетТакого<", "Subsystem.Склад", "НетТакого"),
     D("dcs-source", "Набор СКД ссылается на несуществующий источник", "Reports/АнализПродаж/Templates/ОсновнаяСхема/Ext/Template.xml", r"<dataSource>ИсточникДанных1</dataSource>", "<dataSource>НетИсточника</dataSource>", "Report.АнализПродаж.Template.ОсновнаяСхема", "НетИсточника"),
     D("xml", "Описатель - битый XML", "Catalogs/Договоры.xml", r"</Catalog>", "</Каталог>", "Catalog.Договоры", "Договоры|Каталог"),
-    D("bsl", "Синтаксическая ошибка в модуле", "CommonModules/Цены/Ext/Module.bsl", r"КонецФункции(?!.*КонецФункции)", "", "CommonModule.Цены", "(?i)токен|синтакс|syntax|parse|конец"),
+    D("bsl", "Синтаксическая ошибка в модуле", "CommonModules/Цены/Ext/Module.bsl", r"КонецФункции(?!.*КонецФункции)", "", "CommonModule.Цены", r"(?i)(line|строк\w*|bsl)\W{0,4}(1[6-9]|20)\b"),    # место: от заголовка метода без конца до следующего метода
     D("option", "Функциональная опция хранится в несуществующей константе", "FunctionalOptions/ВестиСклады.xml", r"(<Location>)[^<]+<", r"\1Constant.НетКонстанты<", "FunctionalOption.ВестиСклады", "НетКонстанты"),
     D("fill", "Значение заполнения - несуществующее значение перечисления", "Catalogs/ВсеТипы.xml", r"EnumValue\.Розничная<", "EnumValue.НетЗначения<", "Catalog.ВсеТипы", "НетЗначения"),
     D("criterion", "Критерий отбора смотрит на несуществующий реквизит", "FilterCriteria/ПоКонтрагенту.xml", r"Attribute\.Контрагент<", "Attribute.НетРеквизита<", "FilterCriterion.ПоКонтрагенту", "НетРеквизита"),
@@ -145,7 +146,7 @@ def tools(lab: Lab) -> None:
     for t in ("view", "apply", "resolve", "search", "check", "diff", "run", "docs", "dependencies.install", "task.get", "task.result", "task.cancel"):
         lab.add(f"tool.{t}", f"Инструмент unica.{t} опубликован", f"unica.{t}" in tools, tool=t, area="tool", sev="crit", cause="tool-lost", expected="есть в tools/list")
     for name, t in tools.items():
-        lab.schema[name.removeprefix("unica.")] = {"group": "tools", "fields": dict((t.get("inputSchema") or {}).get("properties") or {}), "at": "", "about": t.get("description", ""), "required": (t.get("inputSchema") or {}).get("required") or []}
+        lab.schema[name.removeprefix("unica.")] = {"group": "tools", "fields": params_of(t.get("inputSchema")), "at": "", "about": t.get("description", ""), "required": (t.get("inputSchema") or {}).get("required") or []}
 
 
 def protocol(lab: Lab) -> None:
@@ -217,10 +218,12 @@ def service(lab: Lab, b: Bench) -> None:
     engine = lab.s.plugin.runner
     lab.add("run.list", "Словарь операций запуска", c.ok and set(want) <= set(ops) if engine else None, tool="run", param="op", table="Запуск 1С", call=c, expected=want, actual=sorted(ops), cause="run" if engine else "no-engine")
     for n, o in ops.items():
-        lab.schema[f"run {n}"] = {"group": "run", "fields": dict((o.get("argsSchema") or {}).get("properties") or {}), "at": "", "required": (o.get("argsSchema") or {}).get("required") or [], "about": o.get("description", "")}
+        takes = params_of(o.get("argsSchema"))
+        lab.schema[f"run {n}"] = {"group": "run", "fields": takes, "at": "", "required": (o.get("argsSchema") or {}).get("required") or [], "about": o.get("description", "")}
         if o.get("execution") == "previewApply":
             p = lab.call("run", {"op": n, "args": {}, "dryRun": True}, b.server)
-            lab.add(f"run.{n}", f"{n}: без базы и платформы - план либо понятный отказ", p.ok or bool(p.code and len(str(p.r.get("summary"))) > 15), tool=f"run {n}", param=None, area="contract", cause="run", table="Запуск 1С", call=p, expected="план либо отказ с кодом и причиной")
+            why = str(p.r.get("summary")).replace(n, "")    # имя операции есть и в отказе без причины
+            lab.add(f"run.{n}", f"{n}: без базы и платформы - план либо понятный отказ", p.ok or bool(p.code and re.search("|".join(["(?i)infobase|extension|platform", *map(re.escape, takes)]), why)), tool=f"run {n}", param=None, area="contract", cause="run", table="Запуск 1С", call=p, expected="план либо отказ с кодом, который называет параметр, базу, расширение или платформу")
     out = b.ws.parent / f"{b.ws.name}-cfe"
     shutil.rmtree(out, ignore_errors=True)
     shutil.copytree(b.ws / "ext", out)

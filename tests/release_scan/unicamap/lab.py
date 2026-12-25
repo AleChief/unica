@@ -86,6 +86,32 @@ def shape(r: dict[str, Any]) -> set[str] | None:
     return fields({k: v for k, v in r.items() if not k.startswith("_")}) | ({"текст"} if (r.get("_text") or "").strip() else set())
 
 
+def passed(args: dict[str, Any]) -> list[tuple[str, Any]]:
+    """Параметры операции и их значения: из items, values или прямо из args."""
+    out = [(k, v) for k, v in args.items() if k not in ("items", "values", "at")]
+    return out + [(k, v) for x in [args.get("values") or {}, *(args.get("items") or [])] if isinstance(x, dict) for k, v in x.items()]
+
+
+def given(tool: str, args: dict[str, Any]) -> Iterator[tuple[str, str, str]]:
+    """Строки, переданные в вызове: (инструмент или операция, параметр, значение). «нет» - заведомо неверное значение из проверок отказа."""
+    rows = [(tool, passed(args))]
+    if tool == "run":
+        rows.append((f"run {args.get('op')}", passed(args.get("args") or {})))
+    for o in args.get("ops") or [] if tool == "apply" else []:
+        op, a = str(o.get("op")), o.get("args") or {}
+        kind = str(a.get("at") or args.get("at")).split(":")[-1].split(".")[0]
+        rows.append((f"{op} {kind}" if op == "props.set" else op, passed(a)))
+        rows += [(f"{op} {x.get('type')}", list(x.items())) for x in a.get("items") or [] if op == "item.add"]
+    for unit, pairs in rows:
+        for p, v in pairs:
+            deep = [v] if p not in ("cursor", "executionToken") else []
+            for x in deep:    # значения бывают и в списке, и в списке списков
+                if isinstance(x, list):
+                    deep += x
+                elif isinstance(x, str) and x != "нет":
+                    yield unit, p, x
+
+
 KINDS = {"CommonModule": "Module", "CommonForm": "Form"}    # эти объекты unica называет и видом содержимого
 
 
@@ -122,6 +148,7 @@ class Lab:
         self.heads: dict[str, str] = {}    # спрошенный адрес → чем заголовок ответа с ним расходится
         self.next_keys: dict[str, str] = {}
         self.shapes: dict[str, tuple[str, set[str] | None]] = {}    # вызов → инструмент и состав ответа
+        self.took: dict[str, dict[str, set[str]]] = {}    # инструмент или операция → параметр → строки, принятые в удачных вызовах
         self.effects: set[tuple[str, str]] = set()    # параметры, действие которых видно в файлах
         self.done: set[str] = set()    # проверки, которые дошли до конца
         self.servers: list[tuple[str, Server]] = []
@@ -215,6 +242,8 @@ class Lab:
                     self.next_keys[next((k for k in ("args", "arguments") if k in h), "-")] = h["tool"]
             if r.get("ok") and (tool == "search" or tool in ("view", "resolve", "check") and "at" in args) and server in (None, self.s):
                 self.heads[key] = self.heads.get(key) or misnamed(tool, args, r.get("data") or {})
+            for unit, p, v in given(tool, args) if r.get("ok") else ():
+                self.took.setdefault(unit, {}).setdefault(p, set()).add(hide(v)[:200])
             if keep:
                 self.snap[keep] = {"tool": tool, "args": args, "answer": show(r, 6000)}
         return Call(tool, args, r)

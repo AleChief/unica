@@ -10,6 +10,7 @@ from .bench import Bench, Pool, delta
 from .lab import Lab
 from .reads import deep, same
 from .truth import RU, Dump, Node
+from .units import params_of
 
 NSTR = "ru = 'Проверка'; en = 'Check'"
 
@@ -45,7 +46,7 @@ def fields(c: dict[str, Any], where: str = "values") -> dict[str, dict[str, Any]
     p = (c.get("argsSchema") or {}).get("properties", {}).get(where) or {}
     if where == "items":
         p = p.get("items") or {}
-    out = dict(p.get("properties") or {})
+    out = params_of(c.get("argsSchema"), p)
     return {k: v for k, v in out.items() if isinstance(v, dict) and not (k[:1].islower() and k[:1].upper() + k[1:] in out)}
 
 
