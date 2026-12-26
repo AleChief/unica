@@ -272,7 +272,7 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
     files = {p[len(root):] for p in b.was.keys() | now.keys() if p.startswith(root)}    # что было до записи или появилось после неё
     other = bool(rest) and b.token != shown    # демон ушёл между diff и исполнением: исполнен новый план, а у новых узлов каждый раз новые uuid
     lab.add(f"{cid}.diff", f"{title} - diff плана верен: те же файлы и те же строки", None if other else d.ok and not rest, tool="diff", param="executionToken", area="answer", cause="no-answer" if other else "diff-incomplete", call=d, expected=sorted(p[len(root):] for p in now), actual="\n".join(rest[:12]) if d.ok else "")
-    both = "\n".join([*now, *(v.decode("utf-8", "replace") for p in now for v in (b.was.get(p), now[p]) if v)])
+    both = touched(s.do, {p: b.was.get(p) for p in now}, now)
     told, quiet, alien = named([str(z.get("at", "")) for z in x.r.get("changed") or []], set_, {p[len(root):] for p in now}, files, both, s.told)
     lab.add(f"{cid}.told", f"{title} - changed называет каждый изменённый объект", not quiet and not alien, cause="changed-incomplete", call=x, expected=sorted(now), actual=f"changed: {told}; молча изменены: {quiet}" + (f"; чужие или повторные: {alien}" if alien else ""), **kw)
     text = "\n".join((v or b"").decode("utf-8", "replace") for v in now.values())
@@ -403,19 +403,25 @@ def torn(chunks: list[Any], was: dict[str, bytes | None], now: dict[str, bytes |
     return out + [f"{p} {side}: файл не изменён" for p, side in said]
 
 
-def present(z: str, text: str) -> bool:
-    """Часть объекта, названная в адресе последней, есть в изменённых файлах до или после записи. У модуля и события последним идёт вид, а не имя."""
+def touched(do: Iterable[Any], was: dict[str, bytes | None], now: dict[str, bytes | None]) -> set[str]:
+    """Слова операций, путей изменённых файлов и строк, которые в этих файлах стали другими. Имя соседней части, где всё прежнее, сюда не попадает."""
+    old, new = (sum((facts(p, d) for p, d in files.items()), Counter()) for files in (was, now))
+    return set(re.findall(r"\w+", "\n".join([str(do), *now, *(old - new), *(new - old)])))
+
+
+def present(z: str, words: set[str]) -> bool:
+    """Часть объекта, названная в адресе последней, названа и в операции или в том, что изменилось. У модуля и события последним идёт вид, а не имя."""
     p = z.split(":")[-1].split(".")
-    return len(p) < 3 or p[-2] in ("Module", "Event") or bool(re.search(rf'[>"/]{re.escape(p[-1])}[<"/.]|(?i:процедура|функция|procedure|function)\s+{re.escape(p[-1])}\b', text))
+    return len(p) < 3 or p[-2] in ("Module", "Event") or p[-1] in words
 
 
-def named(told: list[str], set_: str, now: set[str], files: set[str], text: str, exact: Iterable[str] = ()) -> tuple[list[str], list[str], list[str]]:
+def named(told: list[str], set_: str, now: set[str], files: set[str], words: set[str], exact: Iterable[str] = ()) -> tuple[list[str], list[str], list[str]]:
     """Что назвал ответ: (все адреса, изменённые файлы без адреса, адреса несуществующих объектов и частей, повторы и расхождения с точным списком)."""
     under = lambda z, o: z == o or z.startswith(o + ".")  # noqa: E731
     own = {p: f"{set_}:{o}" for p in files if (o := owner(p))}
     whole = f"{set_}:Configuration"
     quiet = [p for p in now if p in own and not any(under(z, own[p]) and (".Module." not in z or p.endswith(".bsl")) for z in told)]    # адрес модуля описателя не называет
-    known = lambda z: z == whole or re.fullmatch(r"[\w-]+:\w+(\.\w+)+", z) and any(under(z, o) for o in own.values()) and present(z, text)  # noqa: E731
+    known = lambda z: z == whole or re.fullmatch(r"[\w-]+:\w+(\.\w+)+", z) and any(under(z, o) for o in own.values()) and present(z, words)  # noqa: E731
     want = [f"{set_}:{z}" for z in exact] or told
     return sorted(set(told)), sorted({*quiet, *want} - {*told}), sorted({z for n, z in enumerate(told) if not known(z) or z in told[:n] or z not in want})
 

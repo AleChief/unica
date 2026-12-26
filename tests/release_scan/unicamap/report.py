@@ -190,7 +190,7 @@ def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
 def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]]:
     """Поля, которых больше нет ни в одном ответе инструмента или которые во всех ответах опустели. Сравниваются одинаковые вызовы, удачные в обеих версиях."""
     lacks = new.get("lacks", ())    # без движка короче словарь операций запуска и сведения о самих движках
-    apart = [x for x, gone in (("run data.operations[]", "v8-runner" in lacks), ("view data.dependencies[]", lacks)) if gone]
+    apart = [x for x, gone in (("run data.operations", "v8-runner" in lacks), ("view data.dependencies", lacks)) if gone]
     have: dict[str, tuple[set[str], set[str]]] = {}
     for key in old["shapes"].keys() & new["shapes"].keys():
         (tool, x), y = old["shapes"][key], new["shapes"][key][1]

@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from .bench import Bench
-from .lab import Lab
+from .lab import Lab, plain
 
 
 def paging(lab: Lab) -> None:
     whole, rows = lab.pages("search", {"query": "Возврат", "limit": 50}, "matches")
     c = lab.call("search", {"query": "Возврат", "limit": 1})
-    lab.add("search.limit", "limit=1: одно вхождение и курсор дальше", c.ok and bool(rows) and c.data.get("matches") == rows[:1] and c.data.get("totals") == whole.data.get("totals") and bool(c.r.get("cursor")), tool="search", param="limit", area="param", cause="paging", call=c, expected="первое вхождение, полные totals и cursor")
+    lab.add("search.limit", "limit=1: одно вхождение и курсор дальше", c.ok and bool(rows) and plain("matches", c.data.get("matches")) == plain("matches", rows[:1]) and plain("totals", c.data.get("totals")) == plain("totals", whole.data.get("totals")) and bool(c.r.get("cursor")), tool="search", param="limit", area="param", cause="paging", call=c, expected="первое вхождение, полные totals и cursor")
     _, rows = lab.pages("diff", {"left": "main:Catalog.Контрагенты", "right": "main:Catalog.Склады", "limit": 50}, "changes")
     c = lab.call("diff", {"left": "main:Catalog.Контрагенты", "right": "main:Catalog.Склады", "limit": 2})
-    lab.add("diff.limit", "limit=2: два различия и курсор дальше", c.ok and len(rows) > 2 and c.data.get("changes") == rows[:2] and c.data.get("equal") is False and bool(c.r.get("cursor")), tool="diff", param="limit", area="param", cause="paging", call=c, expected="первые два различия и cursor")
+    lab.add("diff.limit", "limit=2: два различия и курсор дальше", c.ok and len(rows) > 2 and plain("changes", c.data.get("changes")) == plain("changes", rows[:2]) and c.data.get("equal") is False and bool(c.r.get("cursor")), tool="diff", param="limit", area="param", cause="paging", call=c, expected="первые два различия и cursor")
 
 
 def service(lab: Lab, b: Bench) -> None:
@@ -27,8 +27,8 @@ def service(lab: Lab, b: Bench) -> None:
     whole = lab.pages("check", {**at, "limit": 50}, "diagnostics", b.server)[1]
     parts = lab.pages("check", {**at, "limit": 1}, "diagnostics", b.server)[1]
     both = all(any(x in str(m.get("message")) for m in whole) for x in ("НетРегистра", "НетТакого"))    # иначе две диагностики могут быть об одной поломке
-    lab.add("check.limit", "limit=1: одна диагностика на странице", both and c.data.get("diagnostics") == whole[:1], tool="check", param="limit", area="param", cause="paging", table="Валидаторы", call=c, expected="одна диагностика")
-    lab.add("check.cursor", "Диагностики по одной равны всему списку", both and parts == whole, tool="check", param="cursor", area="param", cause="paging", table="Валидаторы", call=c, expected=f"{len(whole)}, среди них обе поломки", actual=len(parts))
+    lab.add("check.limit", "limit=1: одна диагностика на странице", both and plain("diagnostics", c.data.get("diagnostics")) == plain("diagnostics", whole[:1]), tool="check", param="limit", area="param", cause="paging", table="Валидаторы", call=c, expected="одна диагностика")
+    lab.add("check.cursor", "Диагностики по одной равны всему списку", both and plain("diagnostics", parts) == plain("diagnostics", whole), tool="check", param="cursor", area="param", cause="paging", table="Валидаторы", call=c, expected=f"{len(whole)}, среди них обе поломки", actual=len(parts))
     b.back()
     c = lab.call("dependencies.install", {"components": ["bsl-analyzer"], "version": "9.9.9"})
     lab.add("deps.version", "version чужого компонента: названо, к чему она относится", not c.ok and "version" in str(c.r.get("summary")) and bool(c.code), tool="dependencies.install", param="version", area="param", cause="refusal-vague", table="Движки", call=c, expected="отказ называет version")

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from .lab import Call, Lab
+from .lab import Call, Lab, plain
 from .bsltext import regions
 from .truth import MD, RU, V8, Dump, Node, handlers, limits, methods, nstr, tag, types
 
@@ -139,7 +139,7 @@ def twigs(at: str, a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
     left, right = ({str(x.get("at")): x for x in y} for y in (a, b))
     known = {*SECTIONS.values(), "Module"}
     return len(left) + len(right) == len(a) + len(b) and all(
-        re.fullmatch(re.escape(at) + r"\.\w+", k) and (agree(left[k], right[k]) if k in left and k in right else k.split(".")[-1] not in known) for k in left | right)
+        re.fullmatch(re.escape(at) + r"\.\w+", k) and (agree(plain("items", left[k]), right[k]) if k in left and k in right else k.split(".")[-1] not in known) for k in left | right)
 
 
 # сколько модулей платформа допускает у объекта: ветвь Module считает возможные, а не записанные
@@ -338,7 +338,7 @@ def branch(lab: Lab, pre: str, o: Node, k: str, nodes: list[Node], counts: dict[
             card, got = c.data.get("props") or {}, deep(c.data.get("props"))
             stray.extend(f"{i['at']}: {x}" for x in filled(n, deep(i.get("props")) | got))
             stray.extend(f"{i['at']}: {x} {got[x.lower()]!r}, в выгрузке {v!r}" for x, v in n.scalars().items() if x not in ("Name", "Synonym", "FillValue") and x.lower() in got and not same(v, got[x.lower()]))
-            stray.extend(f"{i['at']}: {x} в списке {v!r}, в карточке {card[x]!r}" for x, v in (i.get("props") or {}).items() if x in card and not agree(v, card[x]))
+            stray.extend(f"{i['at']}: {x} в списке {v!r}, в карточке {card[x]!r}" for x, v in plain("items", i.get("props") or {}).items() if x in card and not agree(v, card[x]))
 
 
 def part(lab: Lab, tid: str, n: Node, listed: dict[str, Any]) -> Call:
@@ -415,7 +415,7 @@ def modules(lab: Lab, d: Dump) -> None:
                 lo += size
             seen = "\n".join(x.removesuffix("\n") for x in whole)
         else:
-            seen = body(c)
+            seen = body(c) if c.ok else ""
         eq = seen.replace("\r\n", "\n").rstrip("\n") == text.rstrip("\n")
         lab.add(f"{tid}.body", f"{path}: текст модуля дословно", eq, tool="view", param="at", sev="crit", cause="module-body", table="Модули BSL", call=c, expected=f"{len(lines)} строк файла", actual="" if eq else first_diff(text, seen))
         bad, revs = [], {c.r.get("rev")}
@@ -459,6 +459,7 @@ def addresses(lab: Lab, d: Dump) -> None:
     dead, c, wrong = {}, None, []
     for o in ("Catalog.Контрагенты", "Document.ЗаказПокупателя", "Task.ЗадачаИсполнителя", "ExchangePlan.Филиалы"):
         r, items = lab.pages("view", {"at": f"main:{o}.Relation"})
+        wrong += [] if r.ok else [f"{o}: {r.r.get('summary')}"]
         wrong += [f"{o}: {x}" for x in off(related(d, d.by[f"main:{o}"]), items).split("\n") if x]
         for i in items:
             if not i.get("at"):
@@ -474,5 +475,5 @@ def heads(lab: Lab) -> None:
     """Заголовки всех удачных ответов основного сервера и числа всех удачных ответов apply."""
     wrote = {k: x for k, x in lab.heads.items() if k.startswith("apply ")}
     odd, bad = [x for x in wrote.values() if x], [x for k, x in lab.heads.items() if x and k not in wrote]
-    lab.add("apply.counts", "Ответ apply сходится со своим планом, со списком changed и с числом операций", bool(wrote) and not odd, tool="apply", param="ops", cause="apply-counts", table="Описатели объектов", expected="effects - строк в changed, operationCount - операций в плане, адреса без повторов, исполнено то же, что обещал план", actual="\n".join(odd[:12]))
-    lab.add("view.heads", "Заголовок ответа называет спрошенный узел и верное число строк", len(lab.heads) > len(wrote) and not bad, tool="view", param="at", cause="card-wrong", table="Описатели объектов", expected="тот же адрес, его вид, total и offset по числу строк", actual="\n".join(bad[:12]))
+    lab.add("apply.counts", "Ответ apply сходится со своим планом, со списком changed и с числом операций", bool(wrote) and not odd, tool="apply", param="ops", cause="apply-counts", table="Описатели объектов", expected="effects - строк в changed, operationCount - операций в плане, адреса без повторов, исполнено то же, что обещал план; ok и isError говорят об одном, у отказа результата нет", actual="\n".join(odd[:12]))
+    lab.add("view.heads", "Заголовок ответа называет спрошенный узел и верное число строк", len(lab.heads) > len(wrote) and not bad, tool="view", param="at", cause="card-wrong", table="Описатели объектов", expected="тот же адрес, его вид, total и offset по числу строк; ok и isError говорят об одном, у отказа результата нет", actual="\n".join(bad[:12]))
