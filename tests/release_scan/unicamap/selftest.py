@@ -93,4 +93,5 @@ def uncovered(lab: Lab) -> None:
             if (unit, p) in lab.effects:
                 lab.add(cid, f"{title} - значение видно в файлах", True, tool=unit, param=p, area="param", cause="param-no-effect", expected="значение из вызова")
             elif (unit, p) not in skipped:
-                lab.add(cid, title, None, tool=unit, param=p, area="param", cause="no-check", expected="отдельная проверка", actual="параметр есть в контракте, его действие не сверено")
+                why, text = ("refused", "операция с ним отказала и назвала место") if (unit, p) in lab.refused else ("no-check", "параметр есть в контракте, его действие не сверено")
+                lab.add(cid, title, None, tool=unit, param=p, area="param", cause=why, expected="отдельная проверка", actual=text)

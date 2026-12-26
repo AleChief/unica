@@ -188,7 +188,8 @@ def crashed(rep: dict[str, Any], again: dict[str, Any]) -> None:
 
 
 def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]]:
-    """Поля, которых больше нет ни в одном ответе инструмента или которые во всех ответах опустели. Сравниваются одинаковые вызовы, удачные в обеих версиях."""
+    """Поля, которых больше нет ни в одном ответе инструмента или которые во всех ответах опустели. Сравниваются одинаковые вызовы, удачные в обеих версиях.
+    Поле, в котором и раньше ни разу не было значения, терять нечего."""
     lacks = new.get("lacks", ())    # без движка короче словарь операций запуска и сведения о самих движках
     apart = [x for x, gone in (("run data.operations", "v8-runner" in lacks), ("view data.dependencies", lacks)) if gone]
     have: dict[str, tuple[set[str], set[str]]] = {}
@@ -200,10 +201,10 @@ def lost_fields(old: dict[str, Any], new: dict[str, Any]) -> list[dict[str, str]
             now.update(y)
     out = []
     for tool, (was, now) in sorted(have.items()):
-        lost = {f for f in was - now if f.removesuffix("?") not in now and not f"{tool} {f}".startswith(tuple(apart))}    # пустое поле получило значение - не пропажа
+        lost = {f for f in was - now if not f.endswith("?") and not f"{tool} {f}".startswith(tuple(apart))}
         # вместе с полем пропадает и всё вложенное: называем только верхнее
-        out += [{"id": f"field.{tool}.{f.removesuffix('?')}", "tool": tool, "field": f.removesuffix("?"), "what": "во всех ответах пусто" if f + "?" in now else "больше нет ни в одном ответе"}
-                for f in sorted(lost) if not any(f.startswith((p + ".", p + "[]", p + "?")) for p in lost)]
+        out += [{"id": f"field.{tool}.{f}", "tool": tool, "field": f, "what": "во всех ответах пусто" if f + "?" in now else "больше нет ни в одном ответе"}
+                for f in sorted(lost) if not any(f.startswith((p + ".", p + "[]")) for p in lost)]
     return out
 
 
@@ -247,11 +248,16 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     changed = {(s["tool"], s["param"]) for s in schema if s["bad"] and "param" in s}
 
     torn = {c.get("unit") for c in b.values() if c["cause"] == "no-answer"}    # шаг сорвался, и до остальных его проверок дело не дошло
+    live = {(c.get("tool"), c.get("param")) for c in b.values() if c["status"] != "skip"}
+
+    def moot(i: str, c: dict[str, Any]) -> bool:
+        """Проверять стало нечего: запись не оставила битой ссылки, которую должен был заметить check, либо у параметра появилась своя проверка."""
+        return i.endswith(".check") and b.get(f"{i.removesuffix('check')}whole", {}).get("status") == "pass" or i.startswith("param.") and (c.get("tool"), c.get("param")) in live
 
     def gone(i: str, c: dict[str, Any]) -> bool:
         if c["status"] != "pass" or i not in b and c.get("unit") in torn or (c.get("tool") or "").startswith(apart) or c.get("tool") in whole or (c.get("tool"), c.get("param")) in changed:
             return False
-        return i not in b or b[i]["status"] == "skip" and b[i]["cause"] not in IDLE
+        return not moot(i, c) if i not in b else b[i]["status"] == "skip" and b[i]["cause"] not in IDLE
     vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} | {"what": "не выполнилась" if i not in b else "пропущена"} for i, c in a.items() if gone(i, c)]
     answers = []
     for key in sorted(set(old["answers"]) & set(new["answers"])):

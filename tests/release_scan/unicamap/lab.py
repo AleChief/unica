@@ -21,8 +21,9 @@ from .truth import FOLDER
 from .units import table_of
 
 AREAS = {"tool": "Инструмент", "param": "Параметр", "answer": "Формирование ответа", "write": "Запись", "index": "Индекс", "contract": "Протокол", "source": "Самопроверка"}
-# Списки того, чего не хватило, предупреждения, подсказки и причина ограничения: пустой - хороший знак, поэтому их состав не сравнивается.
-SHORTAGE = re.compile(r"(?i)(warnings|hints?|limits|diagnostics|errors|next|missing\w*|unresolved\w*|skipped\w*|support\.reason)$")
+# Поля, которые есть только у неполного ответа: предупреждения, подсказки, чего не хватило, что показано не до конца, почему проверка check не выполнена, ошибка строки resolve. Исчезли - ответ стал полнее, поэтому они не сравниваются.
+SHORTAGE = re.compile(r"(?i)(warnings|hints?|limits|diagnostics|errors|next|missing\w*|unresolved\w*|skipped\w*|incomplete|unparsed|overBudget|cursor|totals\.rest|support\.reason|"
+                      r"^data\.(dependencies\[\]\.can|checks\[\]\.reason|items\[\]\.(code|detailCode|message)))$")
 # По каким полям сверяются строки двух ответов об одном и том же. Остальные не сравниваются: в новом поле у каждого ответа может стоять своё время или номер.
 ROWS = {k: frozenset(v.split()) for k, v in {
     "items": """Indexing LineNumberLength TypeReductionMode Use UseInTotals addressingDimension allowedLength area at autoRecord binding branches callOptions children color comment count declarationLine
@@ -31,8 +32,8 @@ ROWS = {k: frozenset(v.split()) for k, v in {
          types unparsed value variants""",
     "matches": "at column line scope snippet", "totals": "at files kinds matches modules rest " + " ".join(FOLDER), "changes": "at count left path right", "diagnostics": "code field message metadataPath severity validator",
     "changed": "at event", "borrowing": "index at from parentUuid created"}.items()}
-# Списки, которые бывают только у полного ответа: отказ с такими строками - противоречие.
-FOUND = ("items", "matches", "changes", "chunks", "branches", "validators", "sections", "components")
+# Списки, которые бывают только у удачного ответа: отказ с такими строками - противоречие. components сюда не входит: установка движков, отказав на одном, называет уже поставленные.
+FOUND = ("items", "matches", "changes", "chunks", "branches", "validators", "sections")
 
 
 def hide(text: str) -> str:
@@ -180,11 +181,12 @@ def framed(tool: str, args: dict[str, Any], r: dict[str, Any]) -> str:
     return f"{tool} {json.dumps(args, ensure_ascii=False)[:160]}: {'; '.join(out)}" if out else ""
 
 
-def contrary(tool: str, args: dict[str, Any], r: dict[str, Any]) -> str:
-    """Ответ сам себе противоречит: ok и isError говорят разное либо это отказ, а результат на месте. Поиск по символам отказывает вместе с найденным."""
+def contrary(tool: str, args: dict[str, Any], r: dict[str, Any], again: bool = False) -> str:
+    """Ответ сам себе противоречит: ok и isError говорят разное либо это отказ, а результат на месте.
+    Поиск по символам отказывает вместе с найденным, а повтор исполненного токена (again) - вместе с итогом первого исполнения."""
     ok, d = bool(r.get("ok")), Call(tool, args, r).data
     odd = f"ok {ok}, а isError {ok}" if bool(r.get("_bad", not ok)) == ok else ""
-    if not ok and "role" not in args and (left := [k for k, v in (("changed", r.get("changed")), *((k, d.get(k)) for k in ("executionToken", *FOUND))) if v]):
+    if not ok and not again and "role" not in args and (left := [k for k, v in (("changed", r.get("changed")), *((k, d.get(k)) for k in ("executionToken", *FOUND))) if v]):
         odd += ("; " if odd else "") + f"отказ, а в ответе есть {', '.join(left)}"
     return f"{tool} {json.dumps(args, ensure_ascii=False)[:160]}: {odd}" if odd else ""
 
@@ -212,7 +214,9 @@ class Lab:
         self.shapes: dict[str, tuple[str, set[str] | None]] = {}    # вызов → инструмент и состав ответа
         self.took: dict[str, dict[str, set[str]]] = {}    # инструмент или операция → параметр → строки, принятые в удачных вызовах
         self.effects: set[tuple[str, str]] = set()    # параметры, действие которых видно в файлах
+        self.refused: set[tuple[str, str]] = set()    # параметры, с которыми операция отказала по праву
         self.done: set[str] = set()    # проверки, которые дошли до конца
+        self.spent: set[str] = set()    # исполненные токены. Повтор - не новое исполнение: с планом и своими числами его ответ не сверяется
         self.servers: list[tuple[str, Server]] = []
         self.fallen: list[str] = []    # процессы, которые упали или зависли
         self.lost: list[str] = []    # демоны, которые пропали сами
@@ -297,6 +301,9 @@ class Lab:
         key, got = label(tool, args), None if ".Can." in str(args.get("at")) else shape(r)    # схема операций сравнивается отдельно
         with self.lock:
             self.count += 1
+            again = args.get("executionToken") in self.spent
+            if tool == "apply" and r.get("ok") and "executionToken" in args:
+                self.spent.add(args["executionToken"])
             was = self.shapes.get(key, (tool, None))[1]
             self.shapes[key] = tool, got if was is None else was | (got or set())
             for h in r.get("next") or []:
@@ -306,9 +313,9 @@ class Lab:
                     self.next_keys[next((k for k in ("args", "arguments") if k in h), "-")] = h["tool"]
             if r.get("ok") and (tool == "search" or tool in ("view", "resolve", "check") and "at" in args) and server in (None, self.s):
                 self.heads[key] = self.heads.get(key) or misnamed(tool, args, Call(tool, args, r).data)
-            if r.get("ok") and ((odd := framed(tool, args, r) or (miscounted(args, r) if tool == "apply" else "")) or tool == "apply"):
+            if r.get("ok") and ((odd := framed(tool, args, r) or (miscounted(args, r) if tool == "apply" and not again else "")) or tool == "apply"):
                 self.heads[key] = self.heads.get(key) or odd
-            if odd := contrary(tool, args, r):
+            if odd := contrary(tool, args, r, again):
                 self.heads[key] = self.heads.get(key) or odd
             for unit, p, v in given(tool, args) if r.get("ok") else ():
                 self.took.setdefault(unit, {}).setdefault(p, set()).add(hide(v)[:200])

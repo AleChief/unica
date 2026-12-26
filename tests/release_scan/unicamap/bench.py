@@ -63,10 +63,11 @@ class Bench:
         return use(token)
 
     def run(self, lab: Lab, token: str, again: bool = True) -> Call:
-        """Исполнить план. again=False - токен уже исполнен, новый план был бы другим вопросом."""
+        """Исполнить план. again=False - токен уже исполнен или файл изменился: новый план был бы другим вопросом, а ответ не обязан повторять прежний."""
         use = lambda t: (lab.call("apply", {"executionToken": t}, self.server), [])  # noqa: E731
         x = (self.spend(lab, token, use) if again else use(token))[0]
-        self.match(lab, x)
+        if again:
+            self.match(lab, x)
         return x
 
     def match(self, lab: Lab, c: Call) -> None:
