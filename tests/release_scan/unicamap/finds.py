@@ -78,22 +78,25 @@ def text(lab: Lab, dumps: list[Dump]) -> None:
         lab.add(f"search.pages.{lim}", f"Поиск страницами по {lim}: ничего не потеряно и не повторено", c.ok and not bad, tool="search", param="cursor", cause="paging", table="Модули BSL", call=c, expected=f"{len(want)} вхождений", actual=bad)
 
 
-def walk(d: Dump) -> list[tuple[str, str, str]]:
-    """Все именованные узлы: адрес, вид, имя."""
+def nodes(d: Dump) -> list[tuple[str, str, str, list[str]]]:
+    """Все именованные узлы: адрес, вид, имя и синонимы. У предопределённого элемента вместо синонима наименование."""
     out = []
 
-    def go(n: Node, at: str) -> None:
+    def go(n: Node, at: str, kind: str) -> None:
+        out.append((at, kind, n.name, [s.text for s in n.e.iterfind(f"{MD}Properties/{MD}Synonym//{V8}content") if s.text]))
         for c in n.children():
             if c.name:
-                a = f"{at}.{SECTIONS.get(c.kind, c.kind)}.{c.name}"
-                out.append((a, SECTIONS.get(c.kind, c.kind), c.name))
-                go(c, a)
+                k = SECTIONS.get(c.kind, c.kind)
+                go(c, f"{at}.{k}.{c.name}", k)
     for o in d.objects:
-        out.append((o.address, o.kind, o.name))
-        go(o, o.address)
+        go(o, o.address, o.kind)
         f = d.root / o.file.removesuffix(".xml") / "Ext/Predefined.xml"
-        out += [(f"{o.address}.PredefinedItem.{n}", "PredefinedItem", n) for x in (ET.parse(f).getroot().iter() if f.exists() else ()) if tag(x) == "Item" and (n := x.findtext("{*}Name"))]
+        out += [(f"{o.address}.PredefinedItem.{n}", "PredefinedItem", n, [s for s in [x.findtext("{*}Description")] if s]) for x in (ET.parse(f).getroot().iter() if f.exists() else ()) if tag(x) == "Item" and (n := x.findtext("{*}Name"))]
     return out
+
+
+def walk(d: Dump) -> list[tuple[str, str, str]]:
+    return [x[:3] for x in nodes(d)]
 
 
 def placed(d: Dump) -> dict[str, str]:
@@ -118,7 +121,7 @@ def known(at: Any, real: Any) -> bool:
 def names(lab: Lab, d: Dump, *more: Dump) -> None:
     """Каждый узел должен находиться по своему точному имени. Проверяется по видам."""
     real = {a: a.split(":")[1].split(".")[-2:][0] for x in (d, *more) for a in (x.conf.address, *(w[0] for w in walk(x)), *placed(x).values())}    # адрес → вид
-    title = {o.address: next((s.text for s in o.e.iterfind(f"{MD}Properties/{MD}Synonym//{V8}content") if s.text), o.name) for x in (d, *more) for o in x.objects}    # у части объекта заголовок - имя
+    also = {a: s for x in (d, *more) for a, _, _, s in nodes(x)}
     alien: dict[str, str] = {}
     asked: dict[str, set[str]] = {}
     deaf: set[str] = set()    # виды узлов, которых поиск не знает: у каждого своя проверка
@@ -131,9 +134,10 @@ def names(lab: Lab, d: Dump, *more: Dump) -> None:
         """Каждая строка ответа: узел есть, вид, заголовок и причина верны, второй раз он не назван."""
         def whole(m: dict[str, Any]) -> bool:
             at, why = m.get("at"), str(m.get("reason"))
-            name = str(at).split(".")[-1]
-            fits = {"name": q.lower() in name.lower(), "synonym": q.lower() in str(m.get("title")).lower(), "address": True, "exportPath": True}.get(why, bool(re.fullmatch(r"nearest:(name|synonym|address|exportPath)", why)))
-            return at in real and real[at] == m.get("kind") and (at.endswith(":Configuration") or m.get("title") == title.get(at, name)) and fits
+            name, syn = str(at).split(".")[-1], also.get(at) or []
+            title = [name, *syn] if str(at).count(".") > 1 else syn[:1] or [name]    # у объекта заголовок - синоним, у его части бывает и имя
+            fits = {"name": q.lower() in name.lower(), "synonym": any(q.lower() in x.lower() for x in (str(m.get("title")), *syn)), "address": True, "exportPath": True}.get(why, bool(re.fullmatch(r"nearest:(name|synonym|address|exportPath)", why)))
+            return at in real and real[at] == m.get("kind") and (at.endswith(":Configuration") or m.get("title") in title) and fits
         alien.update({f"{m.get('at')} ({m.get('kind')}, {m.get('title')}, {m.get('reason')})": q for m in got if not whole(m)})
         alien.update({f"повтор {at}": q for at, k in Counter(m.get("at") for m in got).items() if k > 1})
         if c.ok and c.data.get("approximate") is not (bool(got) and all(str(m.get("reason")).startswith("nearest:") for m in got)):
@@ -172,8 +176,17 @@ def names(lab: Lab, d: Dump, *more: Dump) -> None:
     def meant(q: str, x: Dump, a: str, n: str) -> bool:
         """Узел обязан быть в ответе: запрос есть в его имени либо запрос - полное имя его объекта. Части объекта поиск находит по пути."""
         return q.lower() in n.lower() or any(o.name.lower() == q.lower() and a.startswith(f"{o.address}.") for o in x.objects)
-    lost = [f"{a} по запросу «{q}»" for q, seen in asked.items() if seen for x in (d, *more) for a, k, n in walk(x) if group(a, k) not in deaf and a not in seen and meant(q, x, a, n)]
-    lab.add("search.names.whole", "Поиск по имени показывает все узлы с таким именем и все части объекта с таким именем", any(asked.values()) and not lost, tool="search", param="corpus", cause="search-names", table="Имена и синонимы", expected="каждый узел, в имени или в пути которого есть запрос", actual="\n".join(lost[:20]))
+    lost: dict[str, list[str]] = {}
+    heard: set[str] = set()    # виды, у которых что-то найдено по пути либо не найдено по имени
+    for x, a, k, n in [(x, *w) for x in (d, *more) for w in walk(x)]:
+        k, gone = group(a, k), lost.setdefault(group(a, k), [])
+        for q in (q for q, seen in asked.items() if seen and meant(q, x, a, n)):
+            if a not in asked[q]:
+                gone.append(f"{a} по запросу «{q}»")
+            if (a in asked[q]) != (q.lower() in n.lower()):
+                heard.add(k)
+    for k in sorted(lost.keys() - deaf):    # вид, которого раньше поиск не знал, он может находить только по его имени: сверять путь не с чем. У знакомого вида это пропавшая проверка, и выпуск она остановит
+        lab.add(f"search.names.{k.replace(' ', '.')}.whole", f"Поиск по имени показывает все узлы с таким именем и все части объекта с таким именем: {k}", None if lost[k] and k not in heard else any(asked.values()) and not lost[k], tool="search", param="corpus", cause="no-path" if lost[k] and k not in heard else "search-names", table="Имена и синонимы", expected="каждый узел, в имени или в пути которого есть запрос", actual="\n".join(lost[k][:20]))
 
 
 def mentions(d: Dump) -> dict[str, set[tuple[str, str]]]:

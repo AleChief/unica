@@ -119,7 +119,7 @@ def outside(lab: Lab, b: Bench) -> None:
     c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
     first = b.run(lab, token)
     x = b.run(lab, b.token, again=False)
-    lab.add("outside.twice", "Повтор исполненного токена не выдан за новую запись", first.ok and (x.says("(?i)token|plan|токен|план") or x.ok and bool(re.search("(?i)repeat|already", str(x.r)))), tool="apply", param="executionToken", area="write", sev="minor", cause="token-repeat", call=x, expected="отказ либо признак повтора")
+    lab.add("outside.twice", "Повтор исполненного токена не выдан за новую запись", first.ok and (x.says("(?i)token|plan|repeat|already|токен|план") or x.ok and bool(re.search("(?i)repeat|already|replay", str(x.r)))), tool="apply", param="executionToken", area="write", sev="minor", cause="token-repeat", call=x, expected="отказ либо признак повтора")
     b.back()
 
 

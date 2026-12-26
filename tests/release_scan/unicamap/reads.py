@@ -155,6 +155,14 @@ def titled(n: Node, title: Any) -> bool:
     return str(title).lower() in {x.lower() for x in (n.name, f"Common module {n.name}", *(s.text or n.name for s in n.e.iterfind(f"{MD}Properties/{MD}Synonym//{V8}content")))}
 
 
+LINKS = (None, "inputByString", "registerRecord", "basedOn", "owner", "registeredDocument", "content", "subsystem")
+
+
+def unlike(d: Dump, o: Node, rows: list[dict[str, Any]]) -> str:
+    """Чем строки ветви Relation расходятся с выгрузкой. Связь, о которой эталон не знает, - новое сведение."""
+    return off(related(d, o), [x for x in rows if x.get("relation") in LINKS])
+
+
 def related(d: Dump, o: Node) -> list[dict[str, Any]]:
     """Связи объекта по его описателю, составу плана обмена и составу подсистем."""
     out: list[dict[str, Any]] = []
@@ -203,7 +211,7 @@ def content(d: Dump, o: Node) -> tuple[dict[str, Any], dict[str, int]]:
 
 def branches(n: Node, at: str, c: Call, more: dict[str, int], known: Iterable[str] = (), below: int | None = None) -> list[str]:
     """Чем ветви карточки расходятся с выгрузкой. known - число узлов в них сверяет отдельная проверка.
-    below - сколько связей у подсистемы вместе со вложенными: считать можно и так."""
+    below - сколько ещё связей может быть: у подсистемы вместе со вложенными, у других с теми, о которых эталон не знает."""
     rows = c.data.get("branches") or []
     want = {**dict.fromkeys(SECTIONS.values() if n.kind != "CommonForm" else (), 0), **Counter(SECTIONS.get(x.kind, x.kind) for x in n.children()), "Module": SLOTS.get(n.kind, 0), **more}
     if n.kind == "Document" and n.prop("ObjectBelonging") is None:    # свойства стандартных реквизитов в выгрузке не заданы, а сами реквизиты есть у любого своего документа
@@ -284,7 +292,11 @@ def objects(lab: Lab, d: Dump) -> None:
             more["Relation"] = len(related(d, o))
         tree = [d.root / o.file, *(d.root / o.file).with_suffix("").rglob("*.xml")] if o.kind == "Subsystem" else []
         below = {(x.text or "").strip() for p in tree if "Ext" not in p.parts for x in ET.parse(p).getroot().iterfind(f"*/{MD}Properties/{MD}Content/*")}
-        stray.extend(branches(o, o.address, c, more, [SECTIONS.get(k, k) for k in kids], len(below) if tree else None))
+        n = counts.get(f"{o.address}.Relation")
+        if type(n) is int and n > more.get("Relation", n) and n != len(below):    # связей больше, чем знает эталон: столько же должно быть и строк
+            _, rows = lab.pages("view", {"at": f"{o.address}.Relation"})
+            below = below if unlike(d, o, rows) else rows
+        stray.extend(branches(o, o.address, c, more, [SECTIONS.get(k, k) for k in kids], len(below) if tree or below else None))
 
     with ThreadPoolExecutor(WORKERS) as pool:
         for _ in pool.map(lambda k: lab.safe(f"{pre}list.{k}", kind, k), dict.fromkeys(k for k, _ in d.order)):
@@ -460,7 +472,7 @@ def addresses(lab: Lab, d: Dump) -> None:
     for o in ("Catalog.Контрагенты", "Document.ЗаказПокупателя", "Task.ЗадачаИсполнителя", "ExchangePlan.Филиалы"):
         r, items = lab.pages("view", {"at": f"main:{o}.Relation"})
         wrong += [] if r.ok else [f"{o}: {r.r.get('summary')}"]
-        wrong += [f"{o}: {x}" for x in off(related(d, d.by[f"main:{o}"]), items).split("\n") if x]
+        wrong += [f"{o}: {x}" for x in unlike(d, d.by[f"main:{o}"], items).split("\n") if x]
         for i in items:
             if not i.get("at"):
                 if i.get("relation") != "source" or not i.get("kind"):    # без адреса бывает только источник подписки: вид целиком или uuid типа

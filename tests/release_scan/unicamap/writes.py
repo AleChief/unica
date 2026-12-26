@@ -35,7 +35,7 @@ class S(NamedTuple):
     see: str = ""                  # адрес, который после записи должен читаться
     gone: str = ""                 # адрес, который после записи должен исчезнуть
     refuse: str = ""               # операция обязана отказать; в тексте отказа - это слово
-    may: str = ""                  # отказать операция тоже вправе, если назовёт это место
+    may: str = ""                  # отказать или предупредить в плане операция тоже вправе, если назовёт это место
     also: str = ""                 # что ещё в файлах операция меняет по праву
     told: list[str] = []           # все адреса в changed, когда по файлам их не вывести: операция трогает объект и его часть
 
@@ -62,23 +62,23 @@ SCEN: list[S] = [
     S("attribute.add", "Имя занято табличной частью", [it(CAT, "attribute.add", {"name": "КонтактнаяИнформация", "type": STR})], refuse="КонтактнаяИнформация"),
     S("attribute.add", "Имя занято в другом регистре букв", [it(CAT, "attribute.add", {"name": "инн", "type": STR})], refuse="(?i)инн"),
     S("attribute.add", "Имя стандартного реквизита", [it(CAT, "attribute.add", {"name": "Наименование", "type": STR})], refuse="Наименование"),
-    S("attribute.add", "Тип - несуществующий справочник", [it(CAT, "attribute.add", {"name": "Ссылка1", "type": {"variants": [{"kind": "reference", "metadataPath": "Catalog.НетТакого"}]}})], refuse="НетТакого"),
+    S("attribute.add", "Тип - несуществующий справочник", [it(CAT, "attribute.add", {"name": "Ссылка1", "type": {"variants": [{"kind": "reference", "metadataPath": "Catalog.НетТакого"}]}})], refuse="НетТакого", may="НетТакого"),
     S("attribute.set", "Синоним, комментарий и обязательность", [va(f"{CAT}.Attribute.ИНН", "attribute.set", synonym=RU, comment="к", required=True)], [r"Проверка", r"<Comment>к</Comment>", r"<FillChecking>ShowError</FillChecking>"], undo=[va(f"{CAT}.Attribute.ИНН", "attribute.set", synonym="ru = 'ИНН'", comment="", required=False)]),
     S("attribute.set", "Переименование реквизита: ссылки на него", [va(f"{DOC}.Attribute.Контрагент", "attribute.set", newName="Клиент")], [r"<Name>Клиент</Name>"], may="ФормаДокумента|ПоКонтрагенту", undo=[va(f"{DOC}.Attribute.Клиент", "attribute.set", newName="Контрагент")]),
     S("attribute.set", "Смена типа на число", [va(f"{CAT}.Attribute.ИНН", "attribute.set", type=NUM, fillValue={"kind": "number", "value": "0"})], [r"<v8:Type>xs:decimal</v8:Type>"]),
     S("attribute.remove", "Реквизит без ссылок", [rm("Catalog.Номенклатура.Attribute.Артикул", "attribute.remove")], no=[r"<Name>Артикул</Name>"], gone="Catalog.Номенклатура.Attribute.Артикул"),
-    S("attribute.remove", "Реквизит, на который ссылаются форма и критерий отбора", [rm(f"{DOC}.Attribute.Контрагент", "attribute.remove")], refuse="ФормаДокумента|ПоКонтрагенту"),
+    S("attribute.remove", "Реквизит, на который ссылаются форма и критерий отбора", [rm(f"{DOC}.Attribute.Контрагент", "attribute.remove")], refuse="ФормаДокумента|ПоКонтрагенту", may="ФормаДокумента|ПоКонтрагенту"),
     S("attribute.copy", "Копия реквизита табличной части", [va(f"{CAT}.TabularSection.КонтактнаяИнформация.Attribute.Вид", "attribute.copy", name="ВидКопия")], [r"<Name>ВидКопия</Name>"], undo=[rm(f"{CAT}.TabularSection.КонтактнаяИнформация.Attribute.ВидКопия", "attribute.remove")]),
     S("tabularSection.add", "Табличная часть с реквизитами", [it(CAT, "tabularSection.add", {"name": "Счета", "synonym": RU, "attributes": [{"name": "Номер", "type": STR}]})], [r"<Name>Счета</Name>", r"<Name>Номер</Name>"], undo=[rm(f"{CAT}.TabularSection.Счета", "tabularSection.remove")], see=f"{CAT}.TabularSection.Счета"),
     S("tabularSection.set", "Переименование табличной части", [va(f"{DOC}.TabularSection.Товары", "tabularSection.set", newName="Строки")], [r"<Name>Строки</Name>"], may="ФормаДокумента", undo=[va(f"{DOC}.TabularSection.Строки", "tabularSection.set", newName="Товары")]),
     S("tabularSection.set", "Синоним табличной части", [va(f"{DOC}.TabularSection.Товары", "tabularSection.set", synonym=RU)], [r"Проверка"]),
     S("tabularSection.remove", "Табличная часть без ссылок", [rm(f"{CAT}.TabularSection.КонтактнаяИнформация", "tabularSection.remove")], no=[r"<Name>КонтактнаяИнформация</Name>"], gone=f"{CAT}.TabularSection.КонтактнаяИнформация"),
-    S("tabularSection.remove", "Табличная часть, показанная на форме", [rm(f"{DOC}.TabularSection.Товары", "tabularSection.remove")], refuse="ФормаДокумента"),
+    S("tabularSection.remove", "Табличная часть, показанная на форме", [rm(f"{DOC}.TabularSection.Товары", "tabularSection.remove")], refuse="ФормаДокумента", may="ФормаДокумента"),
     S("dimension.add", "Измерение регистра сведений", [it("InformationRegister.ЦеныНоменклатуры", "dimension.add", {"name": "Регион", "type": STR, "master": True, "mainFilter": True})], [r"<Name>Регион</Name>", r"<Master>true</Master>"], undo=[rm("InformationRegister.ЦеныНоменклатуры.Dimension.Регион", "dimension.remove")], see="InformationRegister.ЦеныНоменклатуры.Dimension.Регион"),
     S("dimension.set", "Синоним измерения", [va("AccumulationRegister.ТоварыНаСкладах.Dimension.Склад", "dimension.set", synonym=RU)], [r"Проверка"], undo=[va("AccumulationRegister.ТоварыНаСкладах.Dimension.Склад", "dimension.set", synonym="ru = 'Склад'")]),
     S("dimension.set", "Переименование измерения с адресацией задачи", [va("InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура", "dimension.set", newName="Товар")], [r"<Name>Товар</Name>"], may="ЗадачаИсполнителя", undo=[va("InformationRegister.ЦеныНоменклатуры.Dimension.Товар", "dimension.set", newName="Номенклатура")]),
     S("dimension.remove", "Измерение без ссылок", [rm("InformationRegister.ЦеныНоменклатуры.Dimension.ВидЦены", "dimension.remove")], no=[r"<Name>ВидЦены</Name>"], gone="InformationRegister.ЦеныНоменклатуры.Dimension.ВидЦены"),
-    S("dimension.remove", "Измерение, на которое ссылается адресация задачи", [rm("InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура", "dimension.remove")], refuse="ЗадачаИсполнителя"),
+    S("dimension.remove", "Измерение, на которое ссылается адресация задачи", [rm("InformationRegister.ЦеныНоменклатуры.Dimension.Номенклатура", "dimension.remove")], refuse="ЗадачаИсполнителя", may="ЗадачаИсполнителя"),
     S("resource.add", "Ресурс регистра накопления", [it("AccumulationRegister.ТоварыНаСкладах", "resource.add", {"name": "Сумма", "type": NUM})], [r"<Name>Сумма</Name>"], undo=[rm("AccumulationRegister.ТоварыНаСкладах.Resource.Сумма", "resource.remove")], see="AccumulationRegister.ТоварыНаСкладах.Resource.Сумма"),
     S("resource.set", "Синоним ресурса", [va("InformationRegister.ЦеныНоменклатуры.Resource.Цена", "resource.set", synonym=RU)], [r"Проверка"]),
     S("resource.remove", "Добавленный ресурс удалён", [it("AccumulationRegister.ТоварыНаСкладах", "resource.add", {"name": "Сумма", "type": NUM}), rm("AccumulationRegister.ТоварыНаСкладах.Resource.Сумма", "resource.remove")], undo=[]),
@@ -86,7 +86,7 @@ SCEN: list[S] = [
     S("enumValue.set", "Порядок значений", [va("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.set", position={"before": "Оптовая"})], [r"<Name>Розничная</Name>.*<Name>Оптовая</Name>"], undo=[va("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.set", position={"after": "Оптовая"})]),
     S("enumValue.set", "Переименование значения, указанного в значении заполнения", [va("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.set", newName="Базовая")], [r"<Name>Базовая</Name>"], may="ВсеТипы"),
     S("enumValue.remove", "Значение без ссылок", [rm("Enum.ВидыЦен.EnumValue.Оптовая", "enumValue.remove")], no=[r"<Name>Оптовая</Name>"], gone="Enum.ВидыЦен.EnumValue.Оптовая"),
-    S("enumValue.remove", "Значение, указанное в значении заполнения", [rm("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.remove")], refuse="ВсеТипы"),
+    S("enumValue.remove", "Значение, указанное в значении заполнения", [rm("Enum.ВидыЦен.EnumValue.Розничная", "enumValue.remove")], refuse="ВсеТипы", may="ВсеТипы"),
     S("column.add", "Графа журнала", [it("DocumentJournal.ЖурналПродаж", "column.add", {"name": "Автор"})], [r"<Name>Автор</Name>"], undo=[rm("DocumentJournal.ЖурналПродаж.Column.Автор", "column.remove")], see="DocumentJournal.ЖурналПродаж.Column.Автор"),
     S("column.set", "Синоним графы", [va("DocumentJournal.ЖурналПродаж.Column.Сумма", "column.set", synonym=RU)], [r"Проверка"]),
     S("column.remove", "Графа удалена", [rm("DocumentJournal.ЖурналПродаж.Column.Сумма", "column.remove")], no=[r"<Name>Сумма</Name>"], gone="DocumentJournal.ЖурналПродаж.Column.Сумма"),
@@ -147,7 +147,7 @@ SCEN: list[S] = [
     S("item.add", "Поле ввода в группе", [it(f"{FORM}.Item.ГруппаШапка", "item.add", {"name": "Склад", "type": "InputField", "path": "Объект.Склад"})], [r'<InputField name="Склад"', r"<DataPath>Объект\.Склад</DataPath>"], undo=[rm(f"{FORM}.Item.Склад", "item.remove")], see=f"{FORM}.Item.Склад"),
     S("item.add", "Кнопка команды формы", [it(FORM, "item.add", {"name": "КнопкаЗаполнить", "type": "Button", "command": "Заполнить"})], [r'<Button name="КнопкаЗаполнить"', r"Form\.Command\.Заполнить"], undo=[rm(f"{FORM}.Item.КнопкаЗаполнить", "item.remove")]),
     S("item.add", "Группа, страницы и таблица", [it(FORM, "item.add", {"name": "Подвал", "type": "UsualGroup"}, {"name": "Закладки", "type": "Pages"}, {"name": "ТаблицаПодбор", "type": "Table", "path": "Подбор"})], [r'<UsualGroup name="Подвал"', r'<Pages name="Закладки"', r'<Table name="ТаблицаПодбор"']),
-    S("item.add", "Путь к несуществующему реквизиту", [it(FORM, "item.add", {"name": "Поле1", "type": "InputField", "path": "Объект.НетТакого"})], refuse="НетТакого"),
+    S("item.add", "Путь к несуществующему реквизиту", [it(FORM, "item.add", {"name": "Поле1", "type": "InputField", "path": "Объект.НетТакого"})], refuse="НетТакого", may="НетТакого"),
     S("item.add", "Имя элемента занято", [it(FORM, "item.add", {"name": "Контрагент", "type": "InputField", "path": "Объект.Склад"})], refuse="Контрагент"),
     S("item.move", "Перенос поля в группу и обратно", [va(f"{FORM}.Item.Надпись", "item.move", into="ГруппаШапка")], [r"."]),
     S("item.remove", "Таблица с вложенными элементами", [rm(f"{FORM}.Item.Товары", "item.remove")], no=[r'<Table name="Товары"', r'name="ТоварыНоменклатура"'], gone=f"{FORM}.Item.Товары"),
@@ -237,6 +237,13 @@ def run(lab: Lab, pool: Pool) -> None:
         list(ex.map(lambda j: lab.safe(j[0], one, j), jobs))
 
 
+def warnings(r: Any, on: bool = False) -> str:
+    """Предупреждения удачного ответа одной строкой."""
+    if isinstance(r, dict):
+        return " ".join(warnings(v, on or k in ("warnings", "limits", "diagnostics")) for k, v in r.items())
+    return " ".join(warnings(v, on) for v in r) if isinstance(r, list) else str(r) if on else ""
+
+
 def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
     title, base = f"{s.op}: {s.title}", problems(b.was, root)
     kw: dict[str, Any] = {"tool": s.op, "area": "write"}
@@ -246,18 +253,21 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
         o["args"] = {**o["args"], "at": qualify(set_, t)}
     c, token = b.plan(lab, at, ops, keep=cid)
     text = str(c.r.get("summary")) + str(c.r.get("diagnostics"))
-    if s.may and not token and re.search(s.may, text):
+    if s.may and not s.refuse and not token and re.search(s.may, text):
         lab.add(cid, f"{title} - отказ называет место", True, cause="op-refused", call=c, expected=f"план с executionToken или отказ, который называет место ({s.may})", **kw)
+        with lab.lock:
+            lab.refused |= {(op, p) for _, op, a in s.do for p, _ in passed(a)}
         for x in ("plan", "diff", "exec", "told", "xml", "only", "whole", "check", "view", "undo"):
             lab.add(f"{cid}.{x}", title, None, cause="refused", expected="операция исполнена", actual="операция отказала и назвала место", **kw)
         return
+    warned = bool(s.may and c.ok and re.search(s.may, warnings(c.r)))
     if s.refuse:
-        if c.ok and token:
+        if c.ok and token and not warned:
             b.run(lab, token)
             new = problems({p: d for p, d in {**b.was, **current(b)}.items() if d is not None}, root) - base
             lab.add(cid, title, False, cause="write-not-refused", sev="crit" if new else "major", call=c, expected=f"отказ, который называет причину ({s.refuse})", actual="записано. " + "\n".join(sorted(new)[:6]), **kw)
         else:
-            lab.add(cid, title, c.says(s.refuse), cause="refusal-vague", call=c, expected=f"отказ называет причину ({s.refuse})", **kw)
+            lab.add(cid, title, warned or c.says(s.refuse), cause="refusal-vague", call=c, expected=f"отказ называет причину ({s.refuse})", **kw)
         return
     if not lab.add(cid, f"{title} - план принят", c.ok and bool(token), sev="crit", cause="op-refused", call=c, expected="план с executionToken", **kw):
         return
@@ -287,7 +297,7 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
         with lab.lock:
             lab.effects |= {("apply", "at"), ("apply", "ops")} | {(op, p) for _, op, a in s.do for p, v in passed(a) if visible(p, v, added)}
     new = problems({p: d2 for p, d2 in {**b.was, **now}.items() if d2 is not None}, root) - base
-    lab.add(f"{cid}.whole", f"{title} - выгрузка осталась цельной", not new, sev="crit", cause="integrity", call=x, expected="ни одной новой висячей ссылки", actual="\n".join(sorted(new)[:8]), **kw)
+    lab.add(f"{cid}.whole", f"{title} - выгрузка осталась цельной", not new or warned, sev="crit", cause="integrity", call=x, expected="ни одной новой висячей ссылки либо предупреждение о ней в плане", actual="\n".join(sorted(new)[:8]), **kw)
     if new:
         ch = lab.call("check", {"at": at}, b.server)
         lab.add(f"{cid}.check", f"check замечает последствие: {s.title}", ch.data.get("status") != "passed", tool="check", param="at", area="answer", cause="check-misses", call=ch, expected="нарушение названо", actual=str(ch.data.get("status")))

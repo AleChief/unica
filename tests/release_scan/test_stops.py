@@ -93,6 +93,13 @@ class Stops(unittest.TestCase):
         self.new["checks"].append(check("новая", "skip"))
         self.assertEqual(self.why(), {"a": "раньше проходила, а теперь пропущена", "b": "раньше проходила, а теперь не выполнилась"})
 
+    def test_nothing_left_to_check(self) -> None:
+        """Переименование больше не оставляет битых ссылок, и check на них не спрашивают (#3806). Действие параметра видно было по файлам, а теперь у него своя проверка. Сами по себе такие проверки не пропадают."""
+        self.old["checks"] = [check("w.whole", "fail"), check("w.check"), check("param.op.p", area="param", tool="op", param="p")]
+        for now, want in ([check("w.whole"), check("own", tool="op", param="p")], set()), ([check("w.whole", "fail"), check("own", "skip", tool="op", param="p")], {"w.check", "param.op.p"}), ([check("own", tool="op", param="другой")], {"w.check", "param.op.p"}):
+            self.new["checks"] = now
+            self.assertEqual(set(self.why()), want)
+
     def test_missing_engine_is_a_gap_not_a_stop(self) -> None:
         for cause in ("no-engine", "no-boot", "no-task", "refused"):
             self.new["checks"][1].update(status="skip", cause=cause)
@@ -441,9 +448,9 @@ class Shape(unittest.TestCase):
         self.assertEqual([f["field"] for f in report.compare(new, old)["fields"]], ["kinds"])
 
     def test_emptied_field_is_lost(self) -> None:
-        """Поле, в котором теперь всегда null, пустая строка или пустой список, пропало. То, что и раньше бывало пустым, - нет: хватит одного ответа со значением."""
-        for was, now, want in ((["a"], [None], ["x"]), (["a"], [""], ["x"]), (["a", None], ["", "б"], []), ([None], [""], []), ([None], ["a"], []), (["a"], [0], []), (["a"], [False], []), ([""], [...], ["x"]), (["a", ""], [...], ["x"]), ([{"y": 1}], [None], ["x"]), ([["a"]], [[None]], ["x[]"]),
-                               (["a"], [[]], ["x"]), ([["a"]], [[]], ["x"]), ([["a"]], [None], ["x"]), ([[]], [None], []), ([None], [[]], []), ([{"next": 1}], [{}], []), ([[]], [["a"]], []), ([["a"], []], [[], ["a"]], []), ([[]], [...], ["x"])):
+        """Поле, в котором теперь всегда null, пустая строка или пустой список, пропало. То, что и раньше бывало пустым, - нет: хватит одного ответа со значением. Поле, в котором значения не было ни разу, можно и убрать."""
+        for was, now, want in ((["a"], [None], ["x"]), (["a"], [""], ["x"]), (["a", None], ["", "б"], []), ([None], [""], []), ([None], ["a"], []), (["a"], [0], []), (["a"], [False], []), ([""], [...], []), ([None], [...], []), (["a"], [...], ["x"]), (["a", ""], [...], ["x"]), ([{"y": 1}], [None], ["x"]), ([["a"]], [[None]], ["x[]"]),
+                               (["a"], [[]], ["x"]), ([["a"]], [[]], ["x"]), ([["a"]], [None], ["x"]), ([[]], [None], []), ([None], [[]], []), ([{"next": 1}], [{}], []), ([[]], [["a"]], []), ([["a"], []], [[], ["a"]], []), ([[]], [...], []), ([["a"], []], [...], ["x"])):
             old, new = rep("1.0.0"), rep("1.1.0")
             for r, values in ((old, was), (new, now)):
                 r["shapes"] = {f"t {n}": ["t", sorted(shape({"ok": True, **({} if v is ... else {"x": v})}))] for n, v in enumerate(values)}
@@ -452,6 +459,34 @@ class Shape(unittest.TestCase):
                 lost = report.compare(new, old)["fields"]
                 self.assertEqual([f["id"] for f in lost], [f"field.t.{x}" for x in want])
                 self.assertEqual([f["what"] for f in lost if now != [...]], ["во всех ответах пусто" if x == "x" else "больше нет ни в одном ответе" for x in want if now != [...]])
+
+    def test_fixed_error_takes_its_fields_away(self) -> None:
+        """Ошибку исправили, и ответ больше не говорит, чего в нём не хватает: ни в сравнении двух прогонов, ни в остановках таких полей нет. Поле с самим результатом, пропавшее вместе с ними, останавливает."""
+        row, miss = {"at": "main:Catalog.Склады", "kind": "Catalog"}, {"path": "src/Roles/Р/Ext/Rights.xml", "code": "not_found", "detailCode": "no_owner", "message": "нет"}
+        cases: tuple[tuple[str, dict, dict, set[str]], ...] = (
+            ("#2548: части объекта находятся", {"data": {"items": [row, miss]}}, {"data": {"items": [row, {"path": miss["path"], **row}]}}, {"data.items[].at"}),
+            ("#3805: тип показан полностью", {"data": {"props": {"type": {"variants": [{"kind": "string"}], "incomplete": True}}}}, {"data": {"props": {"type": {"variants": [{"kind": "string"}]}}}}, {"data.props.type.variants"}),
+            ("#3805: предупреждений нет", {"data": {"status": "ok", "diagnostics": [{"code": "x", "message": "incomplete"}], "warnings": ["x"]}}, {"data": {"status": "ok"}}, {"data.status"}),
+            ("check проверил всё", {"data": {"checks": [{"id": "а", "status": "passed", "reason": None}, {"id": "б", "status": "notRun", "reason": "нет git"}]}}, {"data": {"checks": [{"id": "а", "status": "passed", "reason": None}, {"id": "б", "status": "passed", "reason": None}]}}, {"data.checks"}),
+            ("поиск показывает всё", {"data": {"totals": {"files": 3, "rest": {"files": 1}}}}, {"data": {"totals": {"files": 3}}}, {"data.totals"}),
+            ("diff плана целиком", {"data": {"chunks": ["к"], "cursor": "1"}, "cursor": "1"}, {"data": {"chunks": ["к"]}}, {"data.chunks"}),
+            ("комментарий разобран", {"data": {"docFields": {"description": "о", "unparsed": ["у"]}}}, {"data": {"docFields": {"description": "о"}}}, {"data.docFields"}),
+            ("все строки поместились", {"data": {"items": [row], "overBudget": True, "missingAreas": [{"at": "x"}], "limits": ["l"]}, "next": [{"tool": "view"}]}, {"data": {"items": [row]}}, {"data.items"}))
+        was, now = rep("1.0.0"), rep("1.1.0")
+
+        def lost(before: Any, after: Any) -> set[str]:
+            old, new = ({**r, "shapes": {"t {}": ["t", sorted(f)]}} for r, f in ((was, before), (now, after)))
+            down, odd = twice(new, new, old)
+            self.assertEqual(odd, set())
+            return down
+        for name, bad, good, main in cases:
+            before, after = (shape({"ok": True, **r}) for r in (bad, good))
+            with self.subTest(name):
+                self.assertEqual(lost(before, after), set())
+                self.assertEqual(lost(before, {f for f in after if not f.startswith(tuple(main))}), {f"field.t.{f}" for f in main})
+        for f in ("data.items[].at", "data.items[].kind", "data.matches[].code", "data.message", "data.rest", "data.props.reason", "data.matches[].reason", "data.checks[].status", "data.dependencies[].version", "summary", "rev"):    # похожее имя в другом месте - результат
+            before = shape({"ok": True, **functools.reduce(lambda v, x: {x[:-2]: [v]} if x.endswith("[]") else {x: v}, reversed(f.split(".")), 1)})
+            self.assertEqual(lost(before, before - {f}), {f"field.t.{f}"}, f)
 
     def test_same_answers_of_two_runs_are_equal(self) -> None:
         def run(name: str, uid: str) -> str:
@@ -1031,6 +1066,37 @@ class Truth(unittest.TestCase):
             text = files[path].replace(b"</ChildObjects>", row.encode() + b"</ChildObjects>")
             self.assertEqual(len(integrity.problems({path: text}) - was), 1, row)
 
+    def test_warning_instead_of_refusal(self) -> None:
+        """#3806: битую ссылку операция вправе не запретить, а назвать в плане. Имя, занятое другим объектом, и удаление объекта, на который ссылаются, - только отказ."""
+        def plan(s: Any, *notes: str) -> dict[str, str]:
+            lab, r = Lab([]), {"ok": True, "data": {"warnings": list(notes), "note": "ФормаДокумента НетТакого"}}
+            with mock.patch.object(writes, "current", return_value={}):
+                writes.scenario(lab, mock.Mock(was={}, plan=lambda *_, **__: (Call("apply", {}, r), "т")), "w", "main", "src/", s)
+            return {c["id"]: c["status"] for c in lab.checks}
+        for op, title, say, want in (("attribute.remove", "Реквизит, на который", "останется ссылка: main:Document.ЗаказПокупателя.Form.ФормаДокумента", "pass"), ("attribute.remove", "Реквизит, на который", "ссылки остались", "fail"), ("item.add", "Путь к несуществующему", "нет пути Объект.НетТакого", "pass"),
+                                     ("object.remove", "Справочник", "main:AccumulationRegister.ТоварыНаСкладах.Dimension.Склад", "fail")):
+            s = next(s for s in writes.SCEN if s.op == op and s.refuse and s.title.startswith(title))
+            with self.subTest(op, say=say):
+                self.assertEqual(plan(s, say), {"w": want})
+                self.assertEqual(plan(s), {"w": "fail"})
+        self.assertEqual(writes.warnings({"at": "а", "data": {"warnings": ["б", {"text": "в"}], "items": [{"limits": "г", "name": "д"}]}, "diagnostics": [{"message": "е"}]}).split(), ["б", "в", "г", "е"])
+        # переименование исполнено, форма осталась со старым именем: предупредила операция об этом или промолчала
+        s, files = next(x for x in writes.SCEN if x.op == "attribute.set" and x.may), [f"Documents/ЗаказПокупателя{x}.xml" for x in ("", "/Forms/ФормаДокумента", "/Forms/ФормаДокумента/Ext/Form")]
+        was = {f"src/{f}": (REFERENCE / "main" / f).read_bytes() for f in files}
+        now = {f"src/{files[0]}": was[f"src/{files[0]}"].replace("<Name>Контрагент<".encode(), "<Name>Клиент<".encode())}
+        for note, want in (("останется ссылка: Document.ЗаказПокупателя.Form.ФормаДокумента", "pass"), ("всё хорошо", "fail")):
+            lab, r = Lab([]), {"ok": True, "data": {"warnings": [note]}}
+            stand = mock.Mock(was=was, token="т", plan=lambda *_, r=r, **__: (Call("apply", {}, r), "т"), diff=lambda *_: (Call("diff", {}, r), []), run=lambda *_, **__: Call("apply", {}, r))
+            with self.subTest(note), mock.patch.object(lab, "call", lambda tool, args, *_: Call(tool, args, {"ok": True})), mock.patch.object(writes, "current", side_effect=[{}, {}, now, {}]):
+                writes.scenario(lab, stand, "w", "main", "src/", s)
+                self.assertEqual({c["id"]: c["status"] for c in lab.checks}["w.whole"], want)
+        # с параметром, на котором операция отказала по праву, проверять в файлах нечего
+        lab = Lab([])
+        lab.schema[s.op] = {"group": "ops", "fields": {p: {} for *_, a in s.do for p, _ in writes.passed(a)}, "at": ""}
+        writes.scenario(lab, mock.Mock(was={}, plan=lambda *_, **__: (Call("apply", {}, {"ok": False, "summary": s.may.split("|")[0]}), "")), "w", "main", "src/", s)
+        selftest.uncovered(lab)
+        self.assertEqual({(c["status"], c["cause"]) for c in lab.checks if c["id"].startswith("param.")}, {("skip", "refused")})
+
     def test_changed(self) -> None:
         a, b = "Catalogs/А.xml", "Catalogs/Б.xml"
         for told, want in ((["main:Catalog.А"], ([], [])), (["main:Catalog.А.Form.Б", "main:Configuration"], ([], [])), (["ext:Catalog.А"], ([a], ["ext:Catalog.А"])), (["main:Catalog.А", "main:Catalog.В"], ([], ["main:Catalog.В"])), (["main:Catalog.А", "", "main:Catalog.А.", "main:Catalog.А.Form."], ([], ["", "main:Catalog.А.", "main:Catalog.А.Form."])), ([], ([a], [])),
@@ -1067,12 +1133,41 @@ class Truth(unittest.TestCase):
                 reads.heads(lab)
                 self.assertEqual({c["id"]: c["status"] for c in lab.checks}["apply.counts"], want)
 
+    def test_replayed_token(self) -> None:
+        """#2446: повтор исполненного токена - не новое исполнение, числа и план с его ответом не сверяются. Первое исполнение сверяется по-прежнему."""
+        row = [{"at": "main:Catalog.Склады", "event": "MetadataChanged"}]
+        data = {"mode": "preview", "validated": True, "executable": True, "operationCount": 1, "effects": 1, "planHash": "х"}
+        plan = {"ok": True, "_bad": False, "at": "main:Catalog.Склады", "rev": "р", "changed": row, "data": {**data, "executionToken": "т"}}
+        done, no = {**plan, "data": {**data, "mode": "published"}}, {"ok": False, "_bad": True, "summary": "executionToken was already used", "diagnostics": [{"code": "stale_token"}]}
+        put = lambda **x: {**done, "data": {**done["data"], **x}}  # noqa: E731
+        bare = {k: v for k, v in put(alreadyApplied=True, effects=0).items() if k != "changed"}
+        ran: list[dict] = []
+
+        def answer(tool: str, args: dict, known: set[str]) -> dict | None:
+            if tool != "apply" or "ops" in args:
+                return plan if tool == "apply" else None
+            return {"ok": False, "_bad": True, "summary": "source changed after the plan"} if b"<CodeLength>8<" in (b.ws / "src/Catalogs/Склады.xml").read_bytes() else ran.pop(0)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        _, b = self.bench(tmp.name, answer)
+        for name, first, again, want in (("как в 0.18.0", done, done, ("fail", "pass")), ("replayed", done, put(replayed=True), ("pass", "pass")), ("alreadyApplied", done, put(alreadyApplied=True), ("pass", "pass")), ("mode", done, put(mode="alreadyApplied"), ("pass", "pass")),
+                                         ("ничего не записано", done, bare, ("pass", "pass")), ("другой план", done, put(replayed=True, planHash="ц"), ("pass", "pass")), ("отказ", done, no, ("pass", "pass")), ("отказ и итог первого раза", done, {**no, "changed": row}, ("pass", "pass")),
+                                         ("отказ без isError", done, {**no, "_bad": False}, ("pass", "fail")), ("первое исполнение: чужой план", put(planHash="ц"), put(replayed=True), ("pass", "fail")), ("первое исполнение: неверное число", put(effects=2), no, ("pass", "fail")), ("первое исполнение: отказ с итогом", {**no, "changed": row}, no, ("fail", "fail"))):
+            with self.subTest(name):
+                ran, lab = [first, again], Lab([])
+                lab.s = b.server
+                extras.outside(lab, b)
+                reads.heads(lab)
+                got = {c["id"]: c["status"] for c in lab.checks}
+                self.assertEqual((got["outside.twice"], got["apply.counts"]), want)
+
     def test_answer_against_itself(self) -> None:
-        """ok и isError говорят об одном. Отказ с результатом - сбой, кроме поиска по символам. Новое поле отказа, задание и подсказки - не результат."""
+        """ok и isError говорят об одном. Отказ с результатом - сбой, кроме поиска по символам. Новое поле отказа, задание, подсказки и уже поставленные движки - не результат."""
         view, find, ops = {"at": "main:Catalog"}, {"query": "x", "role": "calls"}, {"at": "main:Catalog.А", "ops": [{"op": "x"}]}
         row, no = [{"at": "main:Catalog.А"}], {"ok": False, "summary": "нет", "_bad": True}
         for tool, args, r, want in (("view", view, no, "pass"), ("view", view, {**no, "_bad": False}, "fail"), ("dependencies.install", {}, {"ok": True, "_bad": True}, "fail"), ("dependencies.install", {}, {"ok": True, "_bad": False}, "pass"),
-                                    *(("resolve", {"paths": ["x"]}, {**no, "data": {k: row}}, "fail") for k in ("items", "matches", "changes", "chunks", "branches", "validators", "sections", "components")), ("resolve", {"paths": ["x"]}, {**no, "data": {"items": []}}, "pass"),
+                                    *(("resolve", {"paths": ["x"]}, {**no, "data": {k: row}}, "fail") for k in ("items", "matches", "changes", "chunks", "branches", "validators", "sections")), ("resolve", {"paths": ["x"]}, {**no, "data": {"items": []}}, "pass"),
+                                    ("dependencies.install", {}, {**no, "data": {"components": [{"component": "v8-runner"}]}}, "pass"),
                                     ("search", {"query": "x"}, {**no, "data": {"matches": row}}, "fail"), ("search", find, {**no, "data": {"matches": row}}, "pass"), ("search", find, {**no, "_bad": False}, "fail"),
                                     ("view", view, {**no, "data": {"task": {"taskId": "т"}}}, "pass"), ("view", view, {**no, "data": {"similar": row, "limits": row, "diagnostics": row}, "next": row}, "pass"),
                                     ("apply", ops, no, "pass"), ("apply", ops, {**no, "changed": row}, "fail"), ("apply", ops, {**no, "changed": []}, "pass"), ("apply", ops, {**no, "data": {"executionToken": "т"}}, "fail"), ("apply", ops, {"ok": True, "_bad": True}, "fail")):
@@ -1338,7 +1433,34 @@ class Truth(unittest.TestCase):
             def found(tool: str, args: dict) -> dict:
                 q = args["query"].lower()
                 return {"matches": [{"at": a, "kind": k, "title": n} for a, k, n in nodes if a != hidden and (q in n.lower() or f".{q}." in a.lower())]}
-            self.assertEqual(self.ask(finds.names, self.main, self.ext, data=found)["search.names.whole"], want, hidden)
+            self.assertEqual(self.ask(finds.names, self.main, self.ext, data=found)["search.names.Attribute.whole"], want, hidden)
+
+    def test_name_search_learns_a_new_kind(self) -> None:
+        """#3738: значения перечислений и предопределённые элементы поиск не находит. Находит сначала только по имени, а не по имени владельца, - выпуск не останавливается. Заголовок части - имя или синоним."""
+        new, some, rows = {"EnumValue", "PredefinedItem"}, "main:Enum.ВидыЦен.EnumValue.Розничная", [x for d in (self.main, self.ext) for x in finds.nodes(d)]
+
+        def ask(knows: set[str], path: bool, title: int = 0, hidden: str = "") -> dict:
+            def found(tool: str, args: dict) -> dict:
+                q, out = args["query"].lower(), []
+                for a, k, n, syn in rows:
+                    why = "name" if q in n.lower() else "synonym" if any(q in s.lower() for s in syn) else "address" if f".{q}." in a.lower() and (path or k not in new) else ""
+                    if why and a != hidden and (k not in new or k in knows) and args.get("kind", k) == k:
+                        out.append({"at": a, "kind": k, "title": syn[0] if syn and (title or a.count(".") == 1) else n, "reason": why})
+                return {"matches": out, "approximate": False}
+            return rep("1.1.0" if knows else "1.0.0", *(check(i, s) for i, s in self.ask(finds.names, self.main, self.ext, data=found).items()))
+        old = ask(set(), True)
+        self.assertEqual({c["id"] for c in old["checks"] if c["status"] == "fail"}, {"search.names.EnumValue", "search.names.PredefinedItem", "search.names.q.Розничная_цена"})
+        for knows, path, title in ((new, True, 0), (new, True, 1), (new, False, 1), ({"EnumValue"}, True, 0), ({"PredefinedItem"}, False, 0)):
+            with self.subTest(knows=knows, path=path, title=title):
+                now = ask(knows, path, title)
+                self.assertEqual(verdict(now, old)[1], {})
+                self.assertEqual({c["id"] for c in now["checks"] if c["status"] != "pass" and c["id"].endswith(".whole")}, set() if path else {f"search.names.{k}.whole" for k in knows})
+                self.assertEqual({c["id"] for c in now["checks"] if c["status"] == "fail"} - {c["id"] for c in old["checks"] if c["status"] == "fail"}, set())
+        self.assertEqual(set(verdict(ask(set(), True, hidden="main:Document.ЗаказПокупателя.Attribute.Контрагент"), ask(new, True))[1]), {"search.names.Attribute.whole", *(f"search.names.{k}{x}" for k in new for x in ("", ".whole")), "search.names.q.Розничная_цена"})
+        self.assertEqual(set(verdict(ask(new, False), ask(new, True))[1]), {f"search.names.{k}.whole" for k in new}, "раньше эти части находились и по имени объекта")
+        for title, why, want in (("Розничная", "address", "pass"), ("Розничная цена", "address", "pass"), ("Розничные", "address", "fail"), ("Розничная", "synonym", "fail")):    # такого заголовка нет, такого синонима нет
+            self.assertEqual(self.ask(finds.names, self.main, data=lambda *_, t=title, w=why: {"matches": [{"at": some, "kind": "EnumValue", "title": t, "reason": w}], "approximate": False})["search.alien.names"], want, (title, why))
+        self.assertIn(("main:Catalog.Контрагенты.PredefinedItem.РозничныйПокупатель", "PredefinedItem", "РозничныйПокупатель", ["РозничныйПокупатель описание"]), rows)
 
     def test_standard_attributes_of_a_document(self) -> None:
         o = self.main.by["main:Document.ЗаказПокупателя"]
@@ -1583,6 +1705,22 @@ class Answers(unittest.TestCase):
             with self.subTest(a=a, b=b):
                 self.assertEqual(reads.twigs(item, a, b), want)
 
+    def test_link_of_a_new_sort(self) -> None:
+        """#3736: ветвь Relation показывает и связи, о которых сканер не знает. Если в карточке столько же, сколько строк, это не ошибка. Лишняя связь известного вида - ошибка."""
+        card, branch, at = 'view {"at": "main:Catalog.Контрагенты"}', 'view {"at": "main:Catalog.Контрагенты.Relation"}', "main:Catalog.Контрагенты.Relation"
+        row, half = {"at": "main:EventSubscription.ПриЗаписиЛюбогоСправочника", "kind": "EventSubscription", "title": "ПриЗаписиЛюбогоСправочника"}, self.part("Catalog.Контрагенты")
+        steps = ((reads.objects, half), (reads.addresses, self.main))
+        good, was = [self.ask(s)[0] for s in steps], {k: self.answers[k] for k in (card, branch)}
+        for name, link, rows, count, want in (("строка и число", "source", 1, 1, [True, True]), ("только строка", "source", 1, 0, [True, True]), ("только число", "source", 0, 1, [False, True]), ("известный вид", "content", 1, 1, [False, False]), ("чужое число", "source", 1, 2, [False, True])):
+            self.answers |= copy.deepcopy(was)
+            d = self.answers[branch]["data"]
+            d["items"] += [{**row, "relation": link}] * rows
+            d["total"] = len(d["items"])
+            next(b for b in self.answers[card]["data"]["branches"] if b["at"] == at)["count"] += count
+            with self.subTest(name):
+                got = [self.ask(s)[0] for s in steps]
+                self.assertEqual([[i for i, x in g.items() if x == "pass" and now.get(i) != "pass"] == [] for g, now in zip(good, got)], want)
+
     # Имена полей, которых в answers.json нет, но они есть в полной записи ответов unica 0.18.0: справка, задания, движки, словарь запуска, схема операций, граф вызовов.
     RECORDED = ("Indexing TypeReductionMode UseInTotals addressingDimension anyOf argsSchema arguments borrowing callGraph color component components const contract created denyIncompleteValues detailCode digits "
                 "documentId effect enum execution fraction fractions hits incomplete index inputSchema item mainFilter master maximum methods minimum next operations parentUuid pattern rest result sections sign sourceSets task taskId template tool tools")
@@ -1645,7 +1783,7 @@ class Answers(unittest.TestCase):
                 (reads.addresses, self.main), (finds.resolve, [(self.ext, "ext/")]), (finds.diffs, self.part("Catalog.Контрагенты")), (params.paging,), (extras.valid, [self.part("Catalog.ВсеТипы", "Catalog.Склады")]), (reads.configuration, self.main)]
 
     def test_any_damage_is_noticed(self, news: bool = False) -> None:
-        steps, once = self.steps(), {f: functools.cache(getattr(finds, f)) for f in ("mentions", "placed", "walk", "lines")}
+        steps, once = self.steps(), {f: functools.cache(getattr(finds, f)) for f in ("mentions", "placed", "nodes", "walk", "lines")}
         with mock.patch.object(finds, "TEXTS", [("Возврат", {}), (r"Окр\w+\(", {"regex": True})]), mock.patch.multiple(finds, **once), mock.patch("unicamap.lab.shape"), mock.patch("unicamap.lab.label", lambda tool, args: f"{tool} {args}"):
             good = [self.ask(step) for step in steps]
             for (f, *_), (got, _) in zip(steps, good):

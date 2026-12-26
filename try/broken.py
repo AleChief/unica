@@ -11,18 +11,19 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path("tests/release_scan").resolve()))
 import scan  # noqa: E402
-from unicamap import server, sweep  # noqa: E402
+from unicamap import finds, server, sweep  # noqa: E402
+from unicamap.truth import Dump  # noqa: E402
 
 VERSION = "0.18.0"
 # подмена → проверка, которая обязана её заметить
 CATCH = {
     "diff_bytes": r"write\..+\.diff", "diff_twice": r"write\..+\.diff", "diff_page": r"write\..+\.diff", "told": r"write\..+\.told", "effects": r"apply\.counts", "operations": r"apply\.counts",
     "kind_lost": r"node\.Configuration", "conf_value": r"node\.Configuration", "set_lost": r"view\.workspace", "handler": r"module\..+Form/Module\.facts", "length": r"part\..+\.type", "standard": r"node\.branches", "lines": r"view\.heads", "can_twice": r"view\.heads",
-    "part_lost": r"search\.names\.whole", "ref_twice": r"search\.alien\.refs", "caller_twice": r"graph\..+\.extra", "tool_twice": r"tool\.twins", "op_twice": r"run\.list", "diag_twice": r"valid\..+", "same_defect": r"check\.(limit|cursor)",
+    "part_lost": r"search\.names\.Attribute\.whole", "ref_twice": r"search\.alien\.refs", "caller_twice": r"graph\..+\.extra", "tool_twice": r"tool\.twins", "op_twice": r"run\.list", "diag_twice": r"valid\..+", "same_defect": r"check\.(limit|cursor)",
     "page_empty": r"view\.(cursor|heads)", "page_total": r"view\.heads", "page_shape": r"view\.(cursor|heads)", "token_always": r"write\..+\.exec", "late": "", "token_once": "",
     "token_alive": r"write\..+\.exec", "wrote_lost": r"write\..+\.exec", **dict.fromkeys(("exec_count", "exec_mode", "exec_plan", "exec_at", "exec_changed", "plan_invalid"), r"apply\.counts"), "told_empty": r"write\..+\.told", "told_part": r"write\..+\.told",
     "field_empty": "", "support": r"node\..+", "daemon_dies": r"server\.daemon", "none": "", "sweep": "",
-    "bad_flag": r"view\.heads", "refused": r"view\.heads", "changed_new": ""}
+    "bad_flag": r"view\.heads", "refused": r"view\.heads", "changed_new": "", "fixed": "", "replayed": ""}
 new = {"новое": "x"}    # лишнее поле: повтор строки от этого не перестаёт быть повтором
 seen: dict = {}
 
@@ -38,6 +39,25 @@ def blank(v: object) -> None:
         blank(x)
     if isinstance(v, dict) and "mutationCapability" in v:
         v["mutationCapability"] = ""
+
+
+def whole(v: object) -> None:
+    """Верный ответ: признаков, что показано не всё, больше нет."""
+    for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+        whole(x)
+    for k in ("incomplete", "unparsed", "rest") if isinstance(v, dict) else ():
+        seen["fixed"] = seen.get("fixed", 0) + (k in v)
+        v.pop(k, None)
+
+
+def found(paths: list, items: list) -> None:
+    """#2548 исправлена: у каждого файла есть адрес владельца."""
+    where = seen.setdefault("where", {f"{root}/{f}": at for root, d in (("src", "main"), ("ext", "ext")) for f, at in finds.placed(Dump(server.REFERENCE / d, d)).items()})
+    for p, i in zip(paths, items):
+        if "code" in i and p in where:
+            parts = where[p].split(":")[1].split(".")
+            i.clear()
+            i.update(at=where[p], kind=parts[-1 if len(parts) % 2 else -2])
 
 
 def hurt(name: str, tool: str, args: dict, r: dict) -> None:
@@ -85,6 +105,15 @@ def hurt(name: str, tool: str, args: dict, r: dict) -> None:
             seen[name] = seen.get(name, 0) + 1
             for x in r["changed"]:
                 x["новое"] = seen[name]
+        if name == "replayed" and "executionToken" in args:    # верный ответ на повтор: сказано, что он повтор, и нового изменения нет
+            if args["executionToken"] in seen.setdefault("spent", set()):
+                d.update(mode="alreadyApplied", replayed=True, effects=0)
+                r.pop("changed", None)
+            seen["spent"].add(args["executionToken"])
+    if name == "fixed":
+        whole(d)
+        if tool == "resolve" and "paths" in args:
+            found(args["paths"], d["items"])
     if name == "bad_flag" and tool in ("view", "search", "resolve", "diff", "check"):
         r["_bad"] = True
     if name == "refused" and (tool == "resolve" and "paths" in args or tool == "search" and args.get("corpus") == "references"):
@@ -200,6 +229,9 @@ def main(name: str, want: int) -> int:
         return code if re.search(r"mutationCapability.*пусто", said) else 9
     if name == "changed_new":
         return code if seen.get(name, 0) > 100 else 9
+    if name in ("fixed", "replayed"):    # исправленная ошибка: проверка позеленела, остановок нет
+        good = ("resolve.file.Roles/Менеджер/Ext/Rights.xml",) if name == "fixed" else ("outside.twice",)
+        return code if not fell and seen.get(name, 1) and all(was[i]["status"] == "fail" and now[i]["status"] == "pass" for i in good) else 9
     if name == "late":
         return code if {now[i]["cause"] for i in fell} == {"no-answer"} and any(i.endswith(".only") for i in fell) and any(i.endswith(".seen") for i in fell) else 9
     return code if not CATCH[name] or any(re.fullmatch(CATCH[name], i) for i in fell) else 9
