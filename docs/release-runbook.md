@@ -63,7 +63,7 @@ the whole publication as one run, with no approval on the way:
 
 | Step | The pipeline |
 | --- | --- |
-| tag pushed | build → assets → BSP assessment, comparison with the previous release (`tests/release_scan`) |
+| tag pushed | build → assets → BSP assessment, comparison with the previous release (`tests/release_scan`, map: the link in the run summary) |
 | | stage the payload (catalog untouched) |
 | | create the candidate anchor `candidate-vX` on the staging commit |
 | | consumer install checks from `candidate-vX`: fresh + upgrade, three hosts |

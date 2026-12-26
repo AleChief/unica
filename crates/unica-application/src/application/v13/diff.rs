@@ -72,7 +72,7 @@ impl DiffRequest {
     }
 
     pub fn with_limit(mut self, limit: usize) -> Self {
-        self.limit = limit.clamp(1, MAX_DIFF_LIMIT);
+        self.limit = limit.clamp(MAX_DIFF_LIMIT, MAX_DIFF_LIMIT);
         self
     }
 

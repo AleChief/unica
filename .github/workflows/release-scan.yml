@@ -2,19 +2,17 @@ name: Release scan
 
 # Один и тот же прогон для двух случаев. Выпуск (`release.yml`) вызывает его после
 # сборки, и до каталога маркетплейса доходит только сборка, у которой не отвалилось
-# то, что работало в прошлом выпуске. Кнопка строит карту любого выпуска. Карта
-# прикладывается к прогону и тогда, когда нашлась поломка.
-#
-# Выбор ветки у кнопки задаёт версию самого сканера, а не проверяемой программы.
+# то, что работало в прошлом выпуске. Кнопка строит карту готового выпуска, а ветку
+# проверяет кнопка `Unica Release`. Карта остаётся в прогоне и после поломки.
 on:
   workflow_dispatch:
     inputs:
       release:
-        description: "Проверить выпуск (X.Y.Z), пусто - последний"
+        description: "Проверить готовый выпуск (X.Y.Z), пусто - последний"
         type: string
         required: false
       baseline:
-        description: "Сравнить с выпуском (X.Y.Z), пусто - с предыдущим"
+        description: "С чем сравнить (X.Y.Z), пусто - с прошлым выпуском"
         type: string
         required: false
   workflow_call:
@@ -91,6 +89,8 @@ jobs:
           fi
           code=0
           python tests/release_scan/scan.py "${args[@]}" 2>&1 | tee .build/release-scan/scan.log || code=$?
+          map=$(sed -n 's/^Карта: //p' .build/release-scan/scan.log | tail -1)
+          [ ! -f "$map" ] || cp "$map" .build/release-scan/map.html
           # 3 - ничего не отвалилось, но проверено не всё: например, прошлый
           # выпуск не скачался. Все причины перечислены в README сканера.
           if [ "$code" = 3 ]; then
@@ -98,12 +98,17 @@ jobs:
             code=0
           fi
           exit "$code"
-      - name: Show the summary
-        if: ${{ always() }}
-        run: |
-          log=.build/release-scan/scan.log
-          [ ! -f "$log" ] || { echo '```text'; cat "$log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # Без архива GitHub показывает страницу прямо в браузере.
       - name: Upload the map
+        id: map
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: .build/release-scan/map.html
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: Upload the reports
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -111,3 +116,13 @@ jobs:
           path: .build/release-scan/out
           if-no-files-found: ignore
           retention-days: 30
+      - name: Show the summary
+        if: ${{ always() }}
+        env:
+          MAP: ${{ steps.map.outputs.artifact-url }}
+        run: |
+          log=.build/release-scan/scan.log
+          {
+            [ -z "$MAP" ] || printf '### [Открыть карту](%s)\n\n' "$MAP"
+            [ ! -f "$log" ] || { echo '```text'; awk '!/^(Карта:|Проверяю|  ставлю|  скачиваю) / && (n || NF) { n = 1; print }' "$log"; echo '```'; }
+          } >> "$GITHUB_STEP_SUMMARY"
