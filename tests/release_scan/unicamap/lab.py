@@ -69,14 +69,15 @@ class Call:
 def fields(o: Any, at: str = "") -> set[str]:
     """Пути полей ответа: matches[].line. Ключ, который сам данные (имя объекта или файла), записан как «*».
 
-    Непустой список отмечен как matches[]: список, который опустел везде, - такая же пропажа, как пропавшее поле."""
+    Непустой список отмечен как matches[]: список, который опустел везде, - такая же пропажа, как пропавшее поле.
+    Поле без значения отмечено вопросом: title? - поле есть, но в нём null или пустая строка."""
     if isinstance(o, list):
-        return {p for v in o for p in fields(v, at + "[]")} | ({at + "[]"} if o else set())
+        return {p for v in o for p in fields(v, at + "[]")} | ({at + "[]"} if any(v not in (None, "") for v in o) else set())
     out: set[str] = set()
     if isinstance(o, dict):
         for k, v in o.items():
             p = (at + "." if at else "") + (k if re.fullmatch(r"[A-Za-z_]\w*", k, re.A) else "*")
-            out |= set() if SHORTAGE.search(p) else {p} | fields(v, p)
+            out |= set() if SHORTAGE.search(p) else {p + "?" if v in (None, "") else p} | fields(v, p)
     return out
 
 
@@ -147,7 +148,18 @@ def miscounted(args: dict[str, Any], r: dict[str, Any]) -> str:
     out = [f"effects {d['effects']}, а в changed строк {len(rows)}"] if d.get("effects", len(rows)) != len(rows) else []
     out += [f"operationCount {d['operationCount']}, а операций {len(args['ops'])}"] if "ops" in args and d.get("operationCount", len(args["ops"])) != len(args["ops"]) else []
     out += [f"changed называет {x} {n} раза" for x, n in Counter(map(str, rows)).items() if n > 1]
+    out += [f"{k} {d[k]!r} вместо {v!r}" for k, v in (("mode", "preview" if "ops" in args else "published"), ("validated", True), ("executable", True)) if d.get(k, v) != v]
     return f"{json.dumps(args, ensure_ascii=False)[:160]}: {'; '.join(out)}" if out else ""
+
+
+def framed(tool: str, args: dict[str, Any], r: dict[str, Any]) -> str:
+    """Чем поля вокруг данных расходятся с вопросом и с данными: адрес, причина конца страницы, признак неполного списка."""
+    d, more = Call(tool, args, r).data, bool(r.get("cursor"))
+    why = r["page"].get("stoppedBy") if isinstance(r.get("page"), dict) else None
+    out = [f"at {r['at']}"] if "at" in args and r.get("at") not in (None, args["at"], d.get("at")) else []
+    out += [f"stoppedBy {why}, а курсор{'' if more else 'а нет'}"] if why is not None and (why == "complete") == more else []
+    out += [f"truncated {d['truncated']}, а курсор{'' if more else 'а нет'}"] if tool == "diff" and d.get("truncated", more) != more else []
+    return f"{tool} {json.dumps(args, ensure_ascii=False)[:160]}: {'; '.join(out)}" if out else ""
 
 
 def label(tool: str, args: dict[str, Any]) -> str:
@@ -267,8 +279,8 @@ class Lab:
                     self.next_keys[next((k for k in ("args", "arguments") if k in h), "-")] = h["tool"]
             if r.get("ok") and (tool == "search" or tool in ("view", "resolve", "check") and "at" in args) and server in (None, self.s):
                 self.heads[key] = self.heads.get(key) or misnamed(tool, args, Call(tool, args, r).data)
-            if r.get("ok") and tool == "apply":
-                self.heads[key] = self.heads.get(key) or miscounted(args, r)
+            if r.get("ok") and ((odd := framed(tool, args, r) or (miscounted(args, r) if tool == "apply" else "")) or tool == "apply"):
+                self.heads[key] = self.heads.get(key) or odd
             for unit, p, v in given(tool, args) if r.get("ok") else ():
                 self.took.setdefault(unit, {}).setdefault(p, set()).add(hide(v)[:200])
             if keep:

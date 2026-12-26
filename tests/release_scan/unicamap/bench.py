@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from .lab import Call, Lab
+from .reads import agree
 from .release import Plugin
 from .server import lay, restore, snapshot
 from .truth import methods
@@ -21,6 +22,14 @@ def lost(c: Call) -> bool:
     return not c.ok and "executionToken is unavailable" in str(c.r.get("summary"))
 
 
+def unlike(plan: Call, c: Call) -> str:
+    """Чем diff плана или ответ на исполнение расходится с самим планом. Поле, которого у одного из них нет, не сравнивается: в прошлых версиях его могло не быть."""
+    a, b = ({**{k: x.data[k] for k in ("planHash", "operationCount", "effects", "borrowing", "planIdentity", "sourceSet") if k in x.data}, **{k: x.r[k] for k in ("at", "changed", "rev") if k in x.r}} for x in (plan, c))
+    a |= {"sourceSet": str(plan.args.get("at")).split(":")[0], **({"planIdentity": a["rev"]} if "rev" in a else {})}
+    odd = [f"{k} в плане {a[k]!r}, а в ответе {b[k]!r}" for k in a.keys() & b.keys() if not agree(a[k], b[k])]
+    return f"{c.tool} {plan.args.get('at')}: {'; '.join(sorted(odd))}"[:600] if odd else ""
+
+
 class Bench:
     def __init__(self, lab: Lab, plugin: Plugin, box: Path, n: int):
         self.ws = lay(box / f"b{n}")
@@ -29,16 +38,22 @@ class Bench:
 
     def plan(self, lab: Lab, at: str, ops: dict | list, keep: str = "") -> tuple[Call, str]:
         self.asked = at, ops
-        c = lab.call("apply", {"at": at, "ops": [ops] if isinstance(ops, dict) else ops}, self.server, keep)
+        self.made = c = lab.call("apply", {"at": at, "ops": [ops] if isinstance(ops, dict) else ops}, self.server, keep)
         self.token = c.data.get("executionToken") or ""
+        self.server.watch()
+        self.before = set(self.server.gone)
         return c, self.token
 
-    def spend(self, lab: Lab, token: str, use: Callable[[str], tuple[Call, list[Any]]]) -> tuple[Call, list[Any]]:
-        """Вызов по токену. Пропавший план строится заново один раз: токен, которого сервер не узнаёт и сразу после плана, - уже ошибка программы."""
-        out = use(token)
-        if not lost(out[0]):
-            return out
+    def widowed(self) -> bool:
+        """Демон, который построил план, пропал. Пока он жив, план за ним: другой причины не узнать токен у него нет."""
         self.server.watch()    # чем кончил прежний демон, видно только пока за ним следят
+        return bool(self.server.gone - self.before)
+
+    def spend(self, lab: Lab, token: str, use: Callable[[str], tuple[Call, list[Any]]]) -> tuple[Call, list[Any]]:
+        """Вызов по токену. План, который пропал вместе с демоном, строится заново один раз. Токен, которого не узнал живой демон, - ошибка программы."""
+        out = use(token)
+        if not lost(out[0]) or not self.widowed():
+            return out
         with lab.lock:
             lab.replanned += 1
         p, token = self.plan(lab, *self.asked)
@@ -50,11 +65,21 @@ class Bench:
     def run(self, lab: Lab, token: str, again: bool = True) -> Call:
         """Исполнить план. again=False - токен уже исполнен, новый план был бы другим вопросом."""
         use = lambda t: (lab.call("apply", {"executionToken": t}, self.server), [])  # noqa: E731
-        return (self.spend(lab, token, use) if again else use(token))[0]
+        x = (self.spend(lab, token, use) if again else use(token))[0]
+        self.match(lab, x)
+        return x
+
+    def match(self, lab: Lab, c: Call) -> None:
+        if c.ok:
+            with lab.lock:
+                key = f"apply {c.tool} {self.asked[0]}"
+                lab.heads[key] = lab.heads.get(key) or unlike(self.made, c)
 
     def diff(self, lab: Lab, token: str) -> tuple[Call, list[Any]]:
         """Diff плана до исполнения, все страницы."""
-        return self.spend(lab, token, lambda t: lab.pages("diff", {"executionToken": t}, "chunks", self.server))
+        out = self.spend(lab, token, lambda t: lab.pages("diff", {"executionToken": t}, "chunks", self.server))
+        self.match(lab, out[0])
+        return out
 
     def back(self) -> dict[str, bytes | None]:
         return restore(self.ws, self.was)

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import copy
 import fnmatch
 import functools
 import io
+import itertools
 import json
 import os
 import re
@@ -420,7 +422,7 @@ class Codes(unittest.TestCase):
 class Shape(unittest.TestCase):
     def test_paths(self) -> None:
         value = {"forms": ["a"], "rows": [{"a": 1}, {"b": {"c": None}}], "Имя склада": 1, "warnings": ["w"], "next": [{"tool": "t"}]}
-        self.assertEqual(fields(value), {"forms", "forms[]", "rows", "rows[]", "rows[].a", "rows[].b", "rows[].b.c", "*"})
+        self.assertEqual(fields(value), {"forms", "forms[]", "rows", "rows[]", "rows[].a", "rows[].b", "rows[].b.c?", "*"})
         self.assertIsNone(shape({"ok": False, "summary": "нет"}))
         self.assertEqual(shape({"ok": True, "_text": "строка"}), {"ok", "текст"})
         for text in ("Готово", "Task is still working. Call unica.task.result"):    # текст рядом со structuredContent зависит от того, ушёл ли вызов в фон
@@ -431,6 +433,18 @@ class Shape(unittest.TestCase):
         old, new = rep("1.0.0"), rep("1.1.0")
         old["shapes"]["t {}"][1], new["shapes"]["t {}"][1] = (sorted(shape({"ok": True, "kinds": x})) for x in (["a"], []))
         self.assertEqual([f["field"] for f in report.compare(new, old)["fields"]], ["kinds[]"])
+
+    def test_emptied_field_is_lost(self) -> None:
+        """Поле, в котором теперь всегда null или пустая строка, пропало. То, что и раньше бывало пустым, - нет: хватит одного ответа со значением."""
+        for was, now, want in ((["a"], [None], ["x"]), (["a"], [""], ["x"]), (["a", None], ["", "б"], []), ([None], [""], []), ([None], ["a"], []), (["a"], [0], []), (["a"], [False], []), ([""], [...], ["x"]), (["a", ""], [...], ["x"]), ([{"y": 1}], [None], ["x"]), ([["a"]], [[None]], ["x[]"])):
+            old, new = rep("1.0.0"), rep("1.1.0")
+            for r, values in ((old, was), (new, now)):
+                r["shapes"] = {f"t {n}": ["t", sorted(shape({"ok": True, **({} if v is ... else {"x": v})}))] for n, v in enumerate(values)}
+                r["shapes"].setdefault("t 1", ["t", ["ok"]])
+            with self.subTest(was=was, now=now):
+                lost = report.compare(new, old)["fields"]
+                self.assertEqual([f["id"] for f in lost], [f"field.t.{x}" for x in want])
+                self.assertEqual([f["what"] for f in lost if now != [...]], ["во всех ответах пусто" if x == "x" else "больше нет ни в одном ответе" for x in want if now != [...]])
 
     def test_same_answers_of_two_runs_are_equal(self) -> None:
         def run(name: str, uid: str) -> str:
@@ -544,9 +558,18 @@ class Processes(unittest.TestCase):
         for name, code, reply, want in (("остановился", 0, refusal, True), ("упал", 101, refusal, False), ("жив", None, refusal, False), ("отказ по делу", 0, {"ok": False, "summary": "x", "diagnostics": [{"code": "not_found"}]}, False)):
             with self.subTest(name), self.server(self.INIT + f"    elif 'id' in m: say(m, {{'structuredContent': {reply!r}}})\n") as s:
                 s.exits[7] = mock.Mock(code=lambda c=code: c)
-                with mock.patch.object(server, "daemons", return_value={7: "unica"} if code is None else {}):
+                with mock.patch.object(server, "daemons", side_effect=itertools.chain([{7: "unica"}], itertools.repeat({7: "unica"} if code is None else {}))):
                     self.assertEqual(server.halted(s.call("view", {})), want)
                     self.assertFalse(server.halted(s.call("view", {})), "следующий вызов шёл уже к новому демону")
+
+    def test_daemon_is_judged_by_its_own_call(self) -> None:
+        """Прежний демон ушёл по правилам ещё до вызова, а упал уже новый: это не срыв. Новому демону мог достаться прежний номер."""
+        refusal = {"ok": False, "summary": "Task failed", "diagnostics": [{"code": "task_failed"}]}
+        for name, seen, codes, want in (("упал следующий", [{8}, set()], {8: 101}, [False]), ("тот же номер", [{7}, set(), {7}, set()], {7: 0}, [True, True])):
+            with self.subTest(name), self.server(self.INIT + f"    elif 'id' in m: say(m, {{'structuredContent': {refusal!r}}})\n") as s:
+                s.exits[7] = mock.Mock(code=lambda: 0)
+                with mock.patch.object(server, "Exit", lambda p, codes=codes: mock.Mock(code=lambda: codes[p])), mock.patch.object(server, "daemons", side_effect=itertools.chain([dict.fromkeys(x, "unica") for x in seen], itertools.repeat({}))):
+                    self.assertEqual([server.halted(s.call("view", {})) for _ in want], want)
 
     def test_background_task_is_awaited(self) -> None:
         body = self.INIT + ("    elif 'id' in m:\n        t = m['params']['name'] != 'unica.task.result'\n"
@@ -917,6 +940,18 @@ class Truth(unittest.TestCase):
         self.assertIn(("main:Catalog.Контрагенты.PredefinedItem.РозничныйПокупатель", "PredefinedItem", "РозничныйПокупатель"), finds.walk(self.main))
         self.assertEqual(reads.shown({"variants": [{"kind": "referenceFamily", "typeName": "CatalogRef"}]}), reads.variants(["cfg:CatalogRef"]))
 
+    def test_card_fields(self) -> None:
+        """Обязательность, значение заполнения, шаблон адреса, заголовок формы."""
+        nodes = {f"{o.kind}.{o.name}.{n.name}": n for o in self.main.objects for n in o.children() if n.props is not None}
+        ref = {"kind": "reference", "metadataPath": "Enum.ВидыЦен", "item": "EnumValue.Розничная"}
+        for at, got, want in (("Catalog.ВсеТипы.Перечисление", {"required": False, "fillvalue": ref}, 0), ("Catalog.ВсеТипы.Перечисление", {"required": True}, 1), ("Catalog.ВсеТипы.Перечисление", {"fillvalue": {**ref, "item": "EnumValue.Оптовая"}}, 1), ("Catalog.ВсеТипы.Перечисление", {"fillvalue": {**ref, "metadataPath": "Enum.Другое"}}, 1),
+                              ("Catalog.Контрагенты.ИНН", {"fillvalue": {"kind": "string", "value": ""}}, 0), ("Catalog.Контрагенты.ИНН", {"fillvalue": {"kind": "string", "value": "0"}}, 1), ("Catalog.Контрагенты.ИНН", {}, 0), ("Catalog.Контрагенты.ИНН", {"fillvalue": None}, 0), ("HTTPService.Обмен.Заказы", {"template": "/orders/{id}"}, 0), ("HTTPService.Обмен.Заказы", {"template": "/orders"}, 1)):
+            with self.subTest(at, got=got):
+                self.assertEqual(len(reads.filled(nodes[at], got)), want)
+        self.assertEqual(reads.content(self.main, self.main.by["main:CommonForm.ФормаВопроса"])[0]["AutoTitle"], False)
+        for kind, path, want in (("object", "Catalog.Склады", True), ("reference", "Catalog.Склады", False), ("object", "Document.Склады", False)):
+            self.assertEqual(reads.shown({"variants": [{"kind": kind, "metadataPath": path}]}) == reads.variants(["cfg:CatalogObject.Склады"]), want)
+
     def test_operation_may_refuse(self) -> None:
         """#3806 и #3804: переименование с оставшимися ссылками вправе отказать, если назовёт место. Молчаливый отказ - по-прежнему поломка."""
         s = next(x for x in writes.SCEN if x.op == "attribute.set" and x.may)
@@ -978,12 +1013,31 @@ class Truth(unittest.TestCase):
     def test_changed(self) -> None:
         a, b = "Catalogs/А.xml", "Catalogs/Б.xml"
         for told, want in ((["main:Catalog.А"], ([], [])), (["main:Catalog.А.Form.Б", "main:Configuration"], ([], [])), (["ext:Catalog.А"], ([a], ["ext:Catalog.А"])), (["main:Catalog.А", "main:Catalog.В"], ([], ["main:Catalog.В"])), (["main:Catalog.А", "", "main:Catalog.А.", "main:Catalog.А.Form."], ([], ["", "main:Catalog.А.", "main:Catalog.А.Form."])), ([], ([a], [])),
-                           (["main:Configuration"], ([a], [])), (["main:Catalog.А.Module.Object"], ([a], [])), (["main:Catalog.А", "main:Catalog.А"], ([], ["main:Catalog.А"]))):
+                           (["main:Catalog.А", "main:Catalog.А.Form.В"], ([], ["main:Catalog.А.Form.В"])), (["main:Configuration"], ([a], [])), (["main:Catalog.А.Module.Object"], ([a], [])), (["main:Catalog.А", "main:Catalog.А"], ([], ["main:Catalog.А"]))):
             with self.subTest(told):
-                self.assertEqual(writes.named(told, "main", {a}, {a, b})[1:], want)
+                self.assertEqual(writes.named(told, "main", {a}, {a, b}, "<Form>Б</Form>")[1:], want)
         for told, want in ((["main:Catalog.А", "main:Catalog.А.Module.Object"], ([], [])), (["main:Catalog.А"], (["main:Catalog.А.Module.Object"], [])), (["main:Catalog.А", "main:Catalog.А.Form.Б"], (["main:Catalog.А.Module.Object"], ["main:Catalog.А.Form.Б"]))):
             with self.subTest(told, exact=True):
-                self.assertEqual(writes.named(told, "main", {a}, {a, b}, ["Catalog.А", "Catalog.А.Module.Object"])[1:], want)
+                self.assertEqual(writes.named(told, "main", {a}, {a, b}, "<Form>Б</Form>", ["Catalog.А", "Catalog.А.Module.Object"])[1:], want)
+        for z, want in (("Form.Б", True), ("Form.В", False), ("Form.Бб", False), ("Attribute.Поле", True), ("Module.Manager", True), ("Module.Object.Method.Новый", True), ("Module.Object.Method.Нов", False), ("Form.Б.Event.OnOpen", True), ("Template.Макет", True), ("Template.Маке", False)):    # часть, которой в изменённых файлах нет ни до записи, ни после
+            self.assertEqual(writes.present(f"main:Catalog.А.{z}", 'src/Catalogs/А/Templates/Макет.xml\n<Form>Б</Form><Attribute name="Поле"/>\nПроцедура Новый()'), want, z)
+        self.assertEqual({s.op for s in writes.SCEN if s.told == ["Configuration"]}, {"subsystemOrder.set", "panels.set", "homePage.set"}, "эти операции меняют файлы, у которых нет своего адреса")
+
+    def test_reply_repeats_its_plan(self) -> None:
+        """Ответ на исполнение - то же, что обещал план. Поле, которого у одного из них нет, не сравнивается."""
+        plan = {"ok": True, "at": "main:Catalog.А", "rev": "р", "changed": [{"at": "main:Catalog.А"}], "data": {"mode": "preview", "validated": True, "executable": True, "operationCount": 1, "effects": 1, "planHash": "х", "borrowing": [1], "executionToken": "т"}}
+        done = {**plan, "data": {**{k: v for k, v in plan["data"].items() if k != "executionToken"}, "mode": "published"}}
+        other = {"at": "main:Catalog.Б", "rev": "с", "changed": [{"at": "main:Catalog.Б"}], "mode": "preview", "validated": False, "executable": None, "operationCount": 2, "planHash": "ц", "borrowing": []}
+        cases = [("верный", done, "pass")]
+        for k, v in other.items():
+            cases += [(k, {**done, k: v} if k in done else {**done, "data": {**done["data"], k: v}}, "fail"), (f"без {k}", {**{x: y for x, y in done.items() if x != k}, "data": {x: y for x, y in done["data"].items() if x not in (k, *(["effects"] if k == "changed" else []))}}, "pass")]
+        for name, reply, want in cases:
+            with self.subTest(name):
+                lab, b = Lab([]), bench.Bench.__new__(bench.Bench)
+                b.server = lab.s = mock.Mock(call=lambda tool, args, *_, r=reply: plan if "ops" in args else r, gone=set())
+                b.run(lab, b.plan(lab, "main:Catalog.А", {"op": "x"})[1])
+                reads.heads(lab)
+                self.assertEqual({c["id"]: c["status"] for c in lab.checks}["apply.counts"], want)
 
     def test_counts_of_a_written_answer(self) -> None:
         ops, rows = [{"op": "x"}], [{"at": "main:Catalog.А"}, {"at": "main:Catalog.Б"}]
@@ -1038,7 +1092,8 @@ class Truth(unittest.TestCase):
         self.assertEqual([c["id"] for c in lab.checks if c["status"] == "pass"], [])
 
     def bench(self, tmp: str, answer: Callable[[str, dict, set[str]], dict | None]) -> tuple[Lab, Any]:
-        """Стенд, где сервер подменён: план выдаёт новый токен, токен из known исполняется. answer отвечает раньше и может забыть токены, как новый демон."""
+        """Стенд, где сервер подменён: план выдаёт новый токен, токен из known исполняется. answer отвечает раньше и может забыть токены.
+        Демон до этого уже один раз сменился: на план, построенный позже, это не влияет."""
         lab, b, known = Lab([]), bench.Bench.__new__(bench.Bench), set()
 
         def call(tool: str, args: dict, *_: Any) -> dict:
@@ -1050,7 +1105,7 @@ class Truth(unittest.TestCase):
             if "executionToken" in args and args["executionToken"] not in known:
                 return {"ok": False, "summary": "executionToken is unavailable in this workspace actor; request a fresh plan"}
             return {"ok": True, "data": {"chunks": ["кусок"]}}
-        b.server = mock.Mock(call=call)
+        b.server = mock.Mock(call=call, gone={1})
         if tmp:
             b.ws = server.lay(Path(tmp) / "w")
             b.was = server.snapshot(b.ws)
@@ -1058,8 +1113,9 @@ class Truth(unittest.TestCase):
         return lab, b
 
     def test_plan_lost_with_its_daemon(self) -> None:
-        """Новый демон не знает токена: план строится заново один раз. Токен, которого не знают и сразу после плана, - ошибка программы."""
-        for name, times, second, want in (("один раз", 1, None, (True, False, 1)), ("всегда", 9, None, (False, False, 1)), ("новый план отвергнут", 1, {"ok": False, "summary": "already satisfied"}, (False, True, 1)), ("ни разу", 0, None, (True, False, 0))):
+        """Новый демон не знает токена: план строится заново один раз. Токен, которого не знают и сразу после плана или не узнал тот же демон, - ошибка программы."""
+        for name, times, alive, second, want in (("один раз", 1, False, None, (True, False, 1)), ("всегда", 9, False, None, (False, False, 1)), ("новый план отвергнут", 1, False, {"ok": False, "summary": "already satisfied"}, (False, True, 1)), ("ни разу", 0, False, None, (True, False, 0)),
+                                                 ("демон жив", 1, True, None, (False, False, 0))):
             for how in ("run", "diff"):
                 left, plans = [times], []
 
@@ -1070,6 +1126,7 @@ class Truth(unittest.TestCase):
                     if left[0]:
                         left[0] -= 1
                         known.clear()
+                        b.server.gone |= set() if alive else {len(b.server.gone) + 1}
                     return None
                 with self.subTest(name, how=how):
                     lab, b = self.bench("", answer)
@@ -1080,7 +1137,7 @@ class Truth(unittest.TestCase):
 
     def test_plan_lost_while_a_file_is_edited(self) -> None:
         """outside.plan начинается заново с исходного файла. outside.twice ждёт отказа, и новый план ей не нужен."""
-        for times, want in ((0, "pass"), (1, "pass"), (9, "fail")):
+        for times, alive, want in ((0, False, "pass"), (1, False, "pass"), (9, False, "fail"), (1, True, "fail")):
             left, ran = [times], []
 
             def answer(tool: str, args: dict, known: set[str]) -> dict | None:
@@ -1091,18 +1148,51 @@ class Truth(unittest.TestCase):
                 elif left[0]:
                     left[0] -= 1
                     known.clear()
+                    b.server.gone |= set() if alive else {len(b.server.gone) + 1}
                 elif b"<CodeLength>8<" in (b.ws / "src/Catalogs/Склады.xml").read_bytes():
                     return {"ok": False, "summary": "source changed after the plan"}
                 else:
                     ran.append(args["executionToken"])
                 return None
-            with self.subTest(times), tempfile.TemporaryDirectory() as tmp:
+            with self.subTest(times, alive=alive), tempfile.TemporaryDirectory() as tmp:
                 lab, b = self.bench(tmp, answer)
                 extras.outside(lab, b)
                 got = {c["id"]: c["status"] for c in lab.checks}
                 self.assertEqual(got["outside.plan"], want)
                 if times < 9:
-                    self.assertEqual((got["outside.twice"], lab.replanned), ("pass", times))
+                    self.assertEqual(lab.replanned, 0 if alive else times)
+                if want == "pass":
+                    self.assertEqual(got["outside.twice"], "pass")
+
+    def test_written_but_token_unknown(self) -> None:
+        """Файлы записаны, а в ответе «токен неизвестен». Демон тот же - это сбой, а не повод построить план заново."""
+        def answer(tool: str, args: dict, known: set[str]) -> dict | None:
+            if tool == "apply" and "executionToken" in args:
+                (b.ws / "src/Catalogs/Склады.xml").write_bytes(b.was["src/Catalogs/Склады.xml"].replace(b"<CodeLength>9<", b"<CodeLength>12<"))
+                known.clear()
+            return None
+        s = next(x for x in writes.SCEN if not x.refuse and not x.may)
+        with tempfile.TemporaryDirectory() as tmp:
+            lab, b = self.bench(tmp, answer)
+            writes.scenario(lab, b, "w", "main", "src/", s)
+        self.assertEqual(({c["id"]: c["status"] for c in lab.checks}["w.exec"], lab.replanned), ("fail", 0))
+
+    def test_diff_of_a_plan_that_was_replaced(self) -> None:
+        """Демон ушёл между diff и исполнением: исполнен новый план, diff старого с файлами может не сойтись. Проверки не было, это не сбой."""
+        s = next(x for x in writes.SCEN if (x.op, x.title) == ("command.set", "Синоним команды"))
+        for leaves, want in ((True, ("skip", "no-answer")), (False, ("fail", "diff-incomplete"))):
+            left = [leaves]
+
+            def answer(tool: str, args: dict, known: set[str]) -> dict | None:
+                if tool == "apply" and left[0] and "executionToken" in args:
+                    left[0] = False
+                    known.clear()
+                    b.server.gone |= {2}
+                return None
+            with self.subTest(leaves), tempfile.TemporaryDirectory() as tmp:
+                lab, b = self.bench(tmp, answer)
+                writes.scenario(lab, b, "w", "main", "src/", s)    # куски diff на этом стенде не той формы, с файлами они не сойдутся
+                self.assertEqual(next((c["status"], c["cause"]) for c in lab.checks if c["id"] == "w.diff"), want)
 
     def test_interrupted_value_is_not_refused(self) -> None:
         """Запись сорвалась: значение не отвергнуто, а проверки .only и .seen на месте. Отвергнутое рядом с сорванным видно."""
@@ -1218,12 +1308,40 @@ class Answers(unittest.TestCase):
 
     ROWS = {"search": "matches", "view": "items", "diff": "changes", "check": "diagnostics"}
     # Правильного значения в эталоне нет: порядок там, где он не обещан, служебные признаки, подсказанные операции, слова диагностик, похожие имена.
-    FREE = re.compile(r"порядок$|(dataFreshness|pageConsistency|detailsTruncated|scanComplete|uncoveredIsLowerBound|omitted)$|sourceCoverage|can\[\]|props\.(role|overrides|overridesComplete)$|"
+    FREE = re.compile(r"порядок$|(mutationCapability|dataFreshness|pageConsistency|detailsTruncated|scanComplete|uncoveredIsLowerBound|omitted)$|sourceCoverage|can\[\]|props\.(role|overrides|overridesComplete)$|"
                       r"diagnostics\[\](\.(code|field|message|count|scope)| пропала)|checks\[\](\.(id|reason|scope|sourceSet)| пропала)|нулевая ветвь пропала|похожее имя|remediation|необязательная пропала")
 
     def setUp(self) -> None:
         self.answers = json.loads((Path(__file__).parent / "answers.json").read_text(encoding="utf-8"))
         self.main, self.ext = Dump(REFERENCE / "main", "main"), Dump(REFERENCE / "ext", "ext")
+        self.asked: set[str] | None = None
+
+    def written(self, lab: Lab) -> None:
+        """Один сценарий записи: план, diff, исполнение. Файл после исполнения - исходный с новым синонимом."""
+        path, b = "src/Catalogs/Контрагенты.xml", bench.Bench.__new__(bench.Bench)
+        old = (REFERENCE / "main/Catalogs/Контрагенты.xml").read_bytes()
+        b.server, b.was, b.token, lab.heads["view"] = lab.s, {path: old}, "", ""
+        done = lambda b: {path: old.replace("content>ОткрытьДосье<".encode(), "content>Проверка<".encode())} if lab.count > 2 else {}  # noqa: E731
+        with mock.patch.object(writes, "current", done):
+            writes.scenario(lab, b, "w", "main", "src/", next(s for s in writes.SCEN if (s.op, s.title) == ("command.set", "Синоним команды")))
+
+    def heard(self, v: Any) -> Any:
+        """Ответ, который запоминает, какие поля у него спросили."""
+        asked = self.asked
+
+        class Heard(dict):
+            def get(self, k: Any, d: Any = None) -> Any:
+                asked.add(k)
+                return dict.get(self, k, d)
+
+            def __getitem__(self, k: Any) -> Any:
+                asked.add(k)
+                return dict.__getitem__(self, k)
+
+            def __contains__(self, k: Any) -> bool:
+                asked.add(k)
+                return dict.__contains__(self, k)
+        return Heard({k: self.heard(x) for k, x in v.items()}) if isinstance(v, dict) else [self.heard(x) for x in v] if isinstance(v, list) else v
 
     def part(self, *names: str) -> Dump:
         d = Dump(REFERENCE / "main", "main")
@@ -1246,10 +1364,10 @@ class Answers(unittest.TestCase):
             if rows in r["data"]:
                 r["data"] = {**r["data"], rows: r["data"][rows][at:at + size]}
                 if at + size < len(self.answers[key]["data"][rows]):
-                    r["cursor"] = str(at + size)
+                    r["cursor"], r["page"] = str(at + size), {"stoppedBy": "limit"}
                     r["data"] |= {"fileCoverage": {**r["data"]["fileCoverage"], "complete": False}} if "fileCoverage" in r["data"] else {"truncated": True} if tool == "diff" else {}
-            return r
-        lab.s = mock.Mock(call=call)
+            return self.heard(r) if self.asked is not None else r
+        lab.s = mock.Mock(call=call, gone=set())
         for f, *args in steps:
             lab.safe(f.__name__, f, lab, *args)
         reads.heads(lab)
@@ -1267,7 +1385,7 @@ class Answers(unittest.TestCase):
                 at = f"{path}.{k}"
                 if turn(x) is not None:
                     yield at, lambda o, k=k, x=x: o.update({k: turn(x)}), []
-                elif isinstance(x, dict) and k not in ("limits", "fillValue", "support", "docFields"):
+                elif isinstance(x, dict):
                     yield from ((n, f, [k, *w]) for n, f, w in go(x, at))
                 elif isinstance(x, list) and x and isinstance(x[0], dict):
                     yield from ((n, f, [k, len(x) // 2, *w]) for n, f, w in go(x[len(x) // 2], f"{at}[]"))
@@ -1289,13 +1407,27 @@ class Answers(unittest.TestCase):
                         yield f"{at}[] чужой набор", lambda o, k=k: [y.update(at=turn(y["at"])) for y in o[k] if y.get("at")], []
                     if x != x[::-1]:
                         yield f"{at}[] порядок", lambda o, k=k: o[k].reverse(), []
-        for name, spoil, where in go(answer["data"], "data"):
-            bad = copy.deepcopy(answer)
-            o = bad["data"]
+        for name, spoil, where in go({k: x for k, x in answer.items() if k not in ("ok", "summary", "_text")}, ""):
+            o = bad = copy.deepcopy(answer)
             for k in where:
                 o = o[k]
             spoil(o)
-            yield name, bad
+            yield name.removeprefix("."), bad
+
+    def test_refused_list(self) -> None:
+        """Список полный, но ответ - отказ."""
+        key = 'view {"at": "main:CommonCommand"}'
+        step = next(s for s in self.steps() if key in self.ask(s)[1])
+        good, self.answers[key]["ok"] = self.ask(step)[0], False
+        self.assertEqual((good["list.CommonCommand"], self.ask(step)[0]["list.CommonCommand"]), ("pass", "fail"))
+
+    def test_alien_word_in_a_parsed_comment(self) -> None:
+        """Разобранный комментарий говорит то, чего в комментарии нет."""
+        key = 'view {"at": "main:CommonModule.Цены.Method"}'
+        step = next(s for s in self.steps() if key in self.ask(s)[1])
+        good = self.ask(step)[0]
+        next(i["props"]["docFields"] for i in self.answers[key]["data"]["items"] if "docFields" in i["props"])["returns"]["description"] = "чужое"
+        self.assertEqual([i for i, s in self.ask(step)[0].items() if s != good[i]], ["module.CommonModules/Цены/Ext/Module.facts"])
 
     def test_familiar_name_in_a_new_place(self) -> None:
         """Новое сведение может называться привычно: kind в строке модуля, at в строке вида, ветвь только в карточке. Лишняя, чужая и пропавшая строка - по-прежнему ошибка."""
@@ -1329,6 +1461,35 @@ class Answers(unittest.TestCase):
             with self.subTest(a=a, b=b):
                 self.assertEqual(reads.twigs(item, a, b), want)
 
+    # Имена полей, которых в answers.json нет, но они есть в полной записи ответов unica 0.18.0: справка, задания, движки, словарь запуска, схема операций, граф вызовов.
+    RECORDED = ("anyOf argsSchema arguments borrowing callGraph component components const contract detailCode digits documentId effect enum execution fraction fractions hits inputSchema item maximum minimum next operations pattern result sections sign sourceSets task taskId tool tools")
+    # Нет и там: тип «любой справочник» версия 0.18.0 не показывает (#3805), typeName взято из исходника. Остальное - протокол MCP.
+    SOURCE = "typeName error isError method serverInfo structuredContent"
+    # Не поля ответов: параметры вызова, строки эталона, свои записи сканера и слова, которые ищут в тексте.
+    OWN = ("Catalog Check Ext Register UnusedParameters actual bundled_tool_missing cancelled corpus dryRun ignoreCase in infobase last newName objectType ops params pid query ref regex url valueType values ype")
+
+    def test_every_field_in_the_rules_exists(self) -> None:
+        """Правило, которое читает поле с несуществующим именем, не срабатывает никогда. Каждое имя должно быть в записанном ответе или в списке выше."""
+        names, there = set(), set()
+        for f in ("server", "lab", "reads", "finds", "writes", "bench", "sweep", "extras", "params"):
+            for x in ast.walk(ast.parse((HERE / f"unicamap/{f}.py").read_text(encoding="utf-8"))):
+                k = x.args[0] if isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute) and x.func.attr == "get" and x.args else x.slice if isinstance(x, ast.Subscript) and isinstance(x.ctx, ast.Load) else x.left if isinstance(x, ast.Compare) and isinstance(x.ops[0], (ast.In, ast.NotIn)) else None
+                names |= {k.value} if isinstance(k, ast.Constant) and isinstance(k.value, str) else set()
+        # и те, что спрошены на деле: имя могло прийти из таблицы
+        self.asked = set()
+        with mock.patch.object(finds, "TEXTS", [("Возврат", {})]):
+            for step in self.steps():
+                self.ask(step)
+        names |= {x for x in self.asked if isinstance(x, str)}
+
+        def walk(v: Any) -> None:
+            there.update(k.lower() for k in (v if isinstance(v, dict) else ()))
+            for x in v.values() if isinstance(v, dict) else v if isinstance(v, list) else ():
+                walk(x)
+        walk(list(self.answers.values()))
+        listed = " ".join((self.RECORDED, self.SOURCE, self.OWN)).split()
+        self.assertEqual({k for k in names if re.fullmatch(r"[A-Za-z]\w*", k, re.A) and k.lower() not in there} ^ set(listed), set())
+
     def test_new_information_is_not_damage(self) -> None:
         self.test_any_damage_is_noticed(news=True)
 
@@ -1348,14 +1509,20 @@ class Answers(unittest.TestCase):
                 functools.reduce(lambda o, k: o[k], p, new)["новое"] = "x"
             yield name, new
 
-    def test_any_damage_is_noticed(self, news: bool = False) -> None:
-        prices, half = self.part("CommonModule.Цены"), self.part("Catalog.Контрагенты", "CommonModule.Цены")
+    def steps(self) -> list[tuple]:
+        """Проверки, которым хватает записанных ответов."""
+        prices, half = self.part("CommonModule.Цены"), self.part("Catalog.Контрагенты", "Catalog.Склады", "CommonModule.Цены")
         mods = list(self.main.modules())
         self.main.modules = half.modules = lambda: iter(mods)    # эталон в этом тесте не меняется: читать его на каждую порчу незачем
+        ours = Dump(REFERENCE / "ext", "ext")
+        ours.modules = lambda own=[x for x in ours.modules() if x[0] == "ext:CommonModule.ОбщегоНазначения"]: iter(own)
         prices.modules = lambda: iter([x for x in mods if x[0] in ("main:CommonModule.Цены", "main:CommonForm.ФормаВопроса.Module.Form")])
-        once = {f: functools.cache(getattr(finds, f)) for f in ("mentions", "placed", "walk", "lines")}
-        steps = [(finds.text, [self.main, self.ext]), (finds.names, self.part("Catalog.Склады"), self.main, self.ext), (finds.references, self.main, self.ext), (reads.objects, half), (reads.objects, self.ext), (reads.modules, prices),
-                 (reads.addresses, self.main), (finds.resolve, [(self.ext, "ext/")]), (finds.diffs, self.part("Catalog.Контрагенты")), (params.paging,), (extras.valid, [self.part("Catalog.ВсеТипы", "Catalog.Склады")]), (reads.configuration, self.main)]
+        return [(finds.text, [self.main, self.ext]), (finds.names, self.part("Catalog.Склады"), self.main, self.ext), (finds.references, self.main, self.ext), (reads.objects, half), (reads.objects, self.ext), (reads.modules, prices), (reads.modules, ours),
+                (reads.objects, self.part("CommonCommand.ПоказатьОстатки", "DefinedType.Владелец")), (self.written,),
+                (reads.addresses, self.main), (finds.resolve, [(self.ext, "ext/")]), (finds.diffs, self.part("Catalog.Контрагенты")), (params.paging,), (extras.valid, [self.part("Catalog.ВсеТипы", "Catalog.Склады")]), (reads.configuration, self.main)]
+
+    def test_any_damage_is_noticed(self, news: bool = False) -> None:
+        steps, once = self.steps(), {f: functools.cache(getattr(finds, f)) for f in ("mentions", "placed", "walk", "lines")}
         with mock.patch.object(finds, "TEXTS", [("Возврат", {}), (r"Окр\w+\(", {"regex": True})]), mock.patch.multiple(finds, **once), mock.patch("unicamap.lab.shape"), mock.patch("unicamap.lab.label", lambda tool, args: f"{tool} {args}"):
             good = [self.ask(step) for step in steps]
             for (f, *_), (got, _) in zip(steps, good):

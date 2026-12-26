@@ -124,7 +124,7 @@ SCEN: list[S] = [
     S("content.add", "Объект в подсистеме", [it("Subsystem.Склад", "content.add", {"object": "Catalog.Договоры"})], [r"Catalog\.Договоры"], undo=[it("Subsystem.Склад", "content.remove", {"object": "Catalog.Договоры"})]),
     S("content.remove", "Объект убран из подсистемы", [it("Subsystem.Склад", "content.remove", {"object": "Catalog.Склады"})], no=[r"Catalog\.Склады"]),
     S("content.set", "Авторегистрация плана обмена", [it("ExchangePlan.Филиалы", "content.set", {"at": "main:Catalog.Склады", "autoRecord": "Allow"})], [r"Catalog\.Склады"]),
-    S("subsystemOrder.set", "Порядок подсистем", [va("Configuration", "subsystemOrder.set", subsystems=["Subsystem.Склад", "Subsystem.Продажи", "Subsystem.Администрирование"])], [r"Subsystem\.Склад.*Subsystem\.Продажи"]),
+    S("subsystemOrder.set", "Порядок подсистем", [va("Configuration", "subsystemOrder.set", subsystems=["Subsystem.Склад", "Subsystem.Продажи", "Subsystem.Администрирование"])], [r"Subsystem\.Склад.*Subsystem\.Продажи"], told=["Configuration"]),
     S("role.create", "Роль", [va("Configuration", "role.create", name="Кладовщик")], [r"<Role>Кладовщик</Role>"], undo=[rm("Role.Кладовщик", "object.remove")], see="Role.Кладовщик"),
     S("right.add", "Права на справочник", [it("Role.Менеджер", "right.add", {"object": "Catalog.Контрагенты", "rights": {"Read": True, "View": True}})], [r"<name>Catalog\.Контрагенты</name>"], see="Role.Менеджер.Right.Catalog_Контрагенты"),
     S("right.set", "Одно право", [va("Role.Менеджер.Right.Document_ЗаказПокупателя", "right.set", right="View", value=True)], [r"<name>View</name>"], undo=[va("Role.Менеджер.Right.Document_ЗаказПокупателя", "right.set", right="View", value=False)]),
@@ -134,8 +134,8 @@ SCEN: list[S] = [
     S("relation.replace", "Ввод на основании заменён целиком", [va(DOC, "relation.replace", relation="basedOn", targets=[{"metadataPath": "Document.Оплата"}])], [r"<BasedOn>.*Document\.Оплата"], no=[r"<BasedOn>(?:(?!</BasedOn>).)*Catalog\.Договоры"]),
     S("supportRule.set", "Правило поддержки без файла поставки", [va(CAT, "supportRule.set", rule="editable")], refuse=r"(?i)\bsupport\b|поддержк|ParentConfigurations"),
     S("supportCapability.set", "Возможность изменения без поддержки", [va("Configuration", "supportCapability.set", enabled=True)], refuse=r"(?i)\bsupport\b|поддержк|ParentConfigurations"),
-    S("panels.set", "Панели приложения", [va("Configuration", "panels.set", top=["open"], left=["sections"])], [r"."]),
-    S("homePage.set", "Начальная страница", [va("Configuration", "homePage.set", template="OneColumn", left=[{"form": "main:CommonForm.ФормаВопроса"}])], [r"ФормаВопроса"]),
+    S("panels.set", "Панели приложения", [va("Configuration", "panels.set", top=["open"], left=["sections"])], [r"."], told=["Configuration"]),
+    S("homePage.set", "Начальная страница", [va("Configuration", "homePage.set", template="OneColumn", left=[{"form": "main:CommonForm.ФормаВопроса"}])], [r"ФормаВопроса"], told=["Configuration"]),
     S("help.create", "Справка объекта, у которого есть модули", [va(CAT, "help.create", lang="ru")], [r"<Page>ru</Page>"]),
     S("help.create", "Справка объекта без папки Ext", [va("Catalog.Склады", "help.create", lang="ru")], [r"<Page>ru</Page>"]),
     # формы
@@ -263,14 +263,17 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
         return
     lab.add(f"{cid}.plan", f"{title} - план ничего не пишет", current(b) == {}, sev="crit", cause="plan-writes", call=c, expected="файлы не тронуты", actual=str(sorted(current(b))[:5]), **kw)
     d, chunks = b.diff(lab, token)
-    x = b.run(lab, b.token)    # план мог смениться
+    shown = b.token    # план мог смениться уже здесь
+    x = b.run(lab, shown)
     if not lab.add(f"{cid}.exec", f"{title} - исполнено", x.ok, sev="crit", cause="exec-refused", call=x, expected="ok: true", **kw):
         return
     now = current(b)
     rest = torn(chunks, {p[len(root):]: b.was.get(p) for p in now}, {p[len(root):]: v for p, v in now.items()})
     files = {p[len(root):] for p in b.was.keys() | now.keys() if p.startswith(root)}    # что было до записи или появилось после неё
-    lab.add(f"{cid}.diff", f"{title} - diff плана верен: те же файлы и те же строки", d.ok and not rest, tool="diff", param="executionToken", area="answer", cause="diff-incomplete", call=d, expected=sorted(p[len(root):] for p in now), actual="\n".join(rest[:12]) if d.ok else "")
-    told, quiet, alien = named([str(z.get("at", "")) for z in x.r.get("changed") or []], set_, {p[len(root):] for p in now}, files, s.told)
+    other = bool(rest) and b.token != shown    # демон ушёл между diff и исполнением: исполнен новый план, а у новых узлов каждый раз новые uuid
+    lab.add(f"{cid}.diff", f"{title} - diff плана верен: те же файлы и те же строки", None if other else d.ok and not rest, tool="diff", param="executionToken", area="answer", cause="no-answer" if other else "diff-incomplete", call=d, expected=sorted(p[len(root):] for p in now), actual="\n".join(rest[:12]) if d.ok else "")
+    both = "\n".join([*now, *(v.decode("utf-8", "replace") for p in now for v in (b.was.get(p), now[p]) if v)])
+    told, quiet, alien = named([str(z.get("at", "")) for z in x.r.get("changed") or []], set_, {p[len(root):] for p in now}, files, both, s.told)
     lab.add(f"{cid}.told", f"{title} - changed называет каждый изменённый объект", not quiet and not alien, cause="changed-incomplete", call=x, expected=sorted(now), actual=f"changed: {told}; молча изменены: {quiet}" + (f"; чужие или повторные: {alien}" if alien else ""), **kw)
     text = "\n".join((v or b"").decode("utf-8", "replace") for v in now.values())
     bad = [f"нет: {p}" for p in s.has if not re.search(p, text, re.S)] + [f"осталось: {p}" for p in s.no if re.search(p, text, re.S)]
@@ -387,6 +390,8 @@ def torn(chunks: list[Any], was: dict[str, bytes | None], now: dict[str, bytes |
                     text = base64.b64decode(c["content"]) if c["encoding"] == "base64" else c["content"].encode()
                     if (c["startByte"], c["endByte"]) != (at, at + len(text)) or data[at:at + len(text)] != text:
                         out.append(f"{p} {side}: байты {c['startByte']}-{c['endByte']} не те, что в файле")
+                    if c["encoding"] not in ("utf8", "base64") or c.get("pathEncoding", "utf8") != "utf8":
+                        out.append(f"{p} {side}: кодировка {c['encoding']}, у пути {c.get('pathEncoding')}")
                     at += len(text)
                 if {(c["present"], c["totalBytes"], c["rangeStart"], c["rangeEnd"]) for c in rows} != {(there, len(data), lo, at)}:
                     out.append(f"{p} {side}: показано до байта {at}, в файле {len(data)}" if rows else f"{p} {side}: не показано")
@@ -398,13 +403,19 @@ def torn(chunks: list[Any], was: dict[str, bytes | None], now: dict[str, bytes |
     return out + [f"{p} {side}: файл не изменён" for p, side in said]
 
 
-def named(told: list[str], set_: str, now: set[str], files: set[str], exact: Iterable[str] = ()) -> tuple[list[str], list[str], list[str]]:
-    """Что назвал ответ: (все адреса, изменённые файлы без адреса, адреса несуществующих объектов, повторы и расхождения с точным списком)."""
+def present(z: str, text: str) -> bool:
+    """Часть объекта, названная в адресе последней, есть в изменённых файлах до или после записи. У модуля и события последним идёт вид, а не имя."""
+    p = z.split(":")[-1].split(".")
+    return len(p) < 3 or p[-2] in ("Module", "Event") or bool(re.search(rf'[>"/]{re.escape(p[-1])}[<"/.]|(?i:процедура|функция|procedure|function)\s+{re.escape(p[-1])}\b', text))
+
+
+def named(told: list[str], set_: str, now: set[str], files: set[str], text: str, exact: Iterable[str] = ()) -> tuple[list[str], list[str], list[str]]:
+    """Что назвал ответ: (все адреса, изменённые файлы без адреса, адреса несуществующих объектов и частей, повторы и расхождения с точным списком)."""
     under = lambda z, o: z == o or z.startswith(o + ".")  # noqa: E731
     own = {p: f"{set_}:{o}" for p in files if (o := owner(p))}
     whole = f"{set_}:Configuration"
     quiet = [p for p in now if p in own and not any(under(z, own[p]) and (".Module." not in z or p.endswith(".bsl")) for z in told)]    # адрес модуля описателя не называет
-    known = lambda z: z == whole or re.fullmatch(r"[\w-]+:\w+(\.\w+)+", z) and any(under(z, o) for o in own.values())  # noqa: E731
+    known = lambda z: z == whole or re.fullmatch(r"[\w-]+:\w+(\.\w+)+", z) and any(under(z, o) for o in own.values()) and present(z, text)  # noqa: E731
     want = [f"{set_}:{z}" for z in exact] or told
     return sorted(set(told)), sorted({*quiet, *want} - {*told}), sorted({z for n, z in enumerate(told) if not known(z) or z in told[:n] or z not in want})
 

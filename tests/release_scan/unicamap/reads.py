@@ -25,6 +25,7 @@ SECTIONS = {"Attribute": "Attribute", "TabularSection": "TabularSection", "Dimen
 # уточнения типа: как их называет выгрузка и как unica
 LIMITS = {"Length": "length", "AllowedLength": "allowedLength", "Digits": "digits", "FractionDigits": "fraction", "AllowedSign": "sign", "DateFractions": "fractions"}
 KIND = {"xs:string": "string", "xs:decimal": "number", "xs:boolean": "boolean", "xs:dateTime": "date", "v8:UUID": "uuid", "v8:ValueStorage": "valueStorage"}
+HOW = {"&перед": "before", "&before": "before", "&после": "after", "&after": "after", "&вместо": "instead", "&around": "instead", "&изменениеиконтроль": "changeAndValidate", "&changeandvalidate": "changeAndValidate"}
 
 
 # разделы карточки, внутри которых лежат свойства самого объекта. Любой другой раздел - сведение о чём-то ещё: автор, история
@@ -68,28 +69,42 @@ def variants(t: list[str]) -> list[str]:
     for x in t:
         if x in KIND:
             out.append(KIND[x])
-        elif x.startswith("cfg:Characteristic."):
-            out.append("ChartOfCharacteristicTypes." + x.split(".", 1)[1])
-        elif m := re.match(r"cfg:(\w+?)Ref\.(.+)$", x):
-            out.append(f"{m[1]}.{m[2]}")
-        else:
-            out.append(x.split(":", 1)[-1])
+        elif m := re.match(r"cfg:(Characteristic|DefinedType)\.(.+)$", x):
+            out.append({"Characteristic": "characteristicTypes ChartOfCharacteristicTypes.", "DefinedType": "definedType DefinedType."}[m[1]] + m[2])
+        elif m := re.match(r"cfg:(\w+?)(Ref|Object)\.(.+)$", x):
+            out.append(f"{'object' if m[2] == 'Object' else 'reference'} {m[1]}.{m[3]}")
+        else:    # все справочники или все документы сразу
+            out.append("referenceFamily " + x.split(":", 1)[-1])
     return sorted(out)
 
 
 def shown(t: Any) -> list[str] | None:
     if not isinstance(t, dict) or "variants" not in t:
         return None
-    out = []
-    for v in t["variants"]:
-        path = v.get("metadataPath")
-        out.append(path.replace(".", "Object.", 1) if path and v.get("kind") == "object" else path or v.get("definedType") or v.get("characteristic") or v.get("typeName") or v.get("name") or v["kind"])
-    return sorted(out)
+    return sorted(" ".join(str(x) for x in (v.get("kind"), v.get("metadataPath") or v.get("typeName")) if x) for v in t["variants"])
 
 
 def rated(e: Any, t: Any) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """Длина, точность, знак и части даты: в выгрузке и в ответе."""
     return sorted((LIMITS[k], v) for k, v in limits(e) if k in LIMITS), sorted((k, str(v[k]).lower()) for v in t["variants"] for k in LIMITS.values() if k in v)
+
+
+def filled(n: Node, got: dict[str, Any]) -> list[str]:
+    """Обязательность, значение заполнения и шаблон адреса: что в ответе не так, как в выгрузке."""
+    text = lambda x: n.prop(x).text or "" if n.prop(x) is not None else ""  # noqa: E731
+    real, f = {"required": text("FillChecking") == "ShowError", "template": text("Template")}, got.get("fillvalue") or {}
+    out = [f"{k}: в выгрузке {v!r}, в ответе {got[k]!r}" for k, v in real.items() if k in got and got[k] != v]
+    show = f["value"] if "value" in f else f"{f.get('metadataPath')}.{f['item']}" if "item" in f else None    # ссылка показана путём и именем внутри него
+    return out + ([] if show is None or str(show).lower() == text("FillValue").lower() else [f"fillValue: в выгрузке {text('FillValue')!r}, в ответе {show!r}"])
+
+
+def words(v: Any) -> Iterator[str]:
+    """Все строки разобранного комментария. В других полях могут быть слова самой unica: например, почему он не разобран."""
+    known = ("text", "description", "parameters", "returns", "example", "callOptions", "seeAlso", "otherSections", "name", "types", "typeText", "keys", "title")
+    for x in v if isinstance(v, list) else [x for k, x in v.items() if k in known] if isinstance(v, dict) else ():
+        yield from words(x)
+    if isinstance(v, str):
+        yield v
 
 
 def off(want: Iterable[Any], got: Iterable[Any]) -> str:
@@ -111,6 +126,11 @@ def agree(a: Any, b: Any) -> bool:
     if isinstance(a, list) and isinstance(b, list):
         return len(a) == len(b) and all(map(agree, a, b))
     return a == b
+
+
+def free(d: Dump) -> dict[str, Any]:
+    """Пометка о поддержке: файла поставщика в эталоне нет, поэтому менять можно всё."""
+    return {"editable": True, "reason": "notSupported" if d.name == "main" else "extension", "policy": "deny"}
 
 
 def twigs(at: str, a: list[dict[str, Any]], b: list[dict[str, Any]]) -> bool:
@@ -177,7 +197,7 @@ def content(d: Dump, o: Node) -> tuple[dict[str, Any], dict[str, int]]:
         return {"valueTypes": n["valueType"], "objectTypes": n["objectType"], "globalProperties": n["property"], "total": kinds + n["property"]}, {"Namespace": 1, "Type": kinds, "Property": n["property"]}
     if o.kind == "CommonForm" and (ext / "Form.xml").exists():
         root = ET.parse(ext / "Form.xml").getroot()
-        return {"title": nstr(root.find("{*}Title")), "commandBarLocation": root.findtext("{*}CommandBarLocation") or "Auto", "isExtension": root.find("{*}BaseForm") is not None}, {}
+        return {"title": nstr(root.find("{*}Title")), "commandBarLocation": root.findtext("{*}CommandBarLocation") or "Auto", "isExtension": root.find("{*}BaseForm") is not None, "AutoTitle": root.findtext("{*}AutoTitle") != "false"}, {}
     return {}, {}
 
 
@@ -213,7 +233,7 @@ def objects(lab: Lab, d: Dump) -> None:
                 p = i.get("props") or {}
                 real = {"kind": k, "title": o.name, "synonym": nstr(o.prop("Synonym")), "children": len(o.children()), "inExchangePlan": any(x == f"{k}.{o.name}" for x, _ in planned)}
                 stray.extend(f"{o.address} в списке: {x} - {i.get(x, p.get(x))!r}, в выгрузке {v!r}" for x, v in real.items() if (x in i or x in p or x in ("kind", "title")) and i.get(x, p.get(x)) != v)
-        lab.add(f"{pre}list.{k}", f"{RU[k]}: список полный и в порядке конфигурации", got == want, tool="view", param="at", cause="list-wrong", table="Описатели объектов", call=c, expected=want, actual=got if c.ok else "")
+        lab.add(f"{pre}list.{k}", f"{RU[k]}: список полный и в порядке конфигурации", c.ok and got == want, tool="view", param="at", cause="list-wrong", table="Описатели объектов", call=c, expected=want, actual=got if c.ok else "")
 
     def one(o: Node) -> None:
         c = lab.view(o.address)
@@ -230,17 +250,19 @@ def objects(lab: Lab, d: Dump) -> None:
                 absent += [name] if want not in ("", None) else []
             elif odd := [x for x in [got[key], *(x for k, x in spread(c.data.get("props")) if k == key)] if x is None and want not in ("", None) or not same(want, x)]:
                 wrong.append(f"{name}: в выгрузке {want!r}, в ответе {odd[0]!r}")
-        if o.prop("Type") is not None and (seen := shown(got.get("type"))) not in (None, want := variants(types(o.prop("Type")))):    # константа, определяемый тип, параметр сеанса
-            wrong.append(f"Type: в выгрузке {want}, в ответе {seen}")
-        elif o.prop("Type") is not None and seen and (ends := rated(o.prop("Type"), got["type"]))[0] != ends[1]:
-            wrong.append(f"Type: в выгрузке {ends[0]}, в ответе {ends[1]}")
+        for name in ("Type", "CommandParameterType"):    # константа, определяемый тип, параметр сеанса, общая команда
+            e = o.prop(name)
+            if e is not None and (seen := shown(got.get(name.lower()))) is not None:
+                ends = rated(e, got[name.lower()])
+                wrong += [f"{name}: в выгрузке {a}, в ответе {b}" for a, b in ((variants(types(e)), seen), ends) if a != b]
         if d.name != "main":    # объект расширения: чей он и что расширяет
             own = o.props.findtext(f"{MD}ExtendedConfigurationObject")
             real = {"belonging": "borrowed", "parentid": own, "parentstatus": "resolved", "extends": f"main:{o.kind}.{o.name}", "overridescount": len([x for x in str(got.get("overrides") or "").split(", ") if x])} if own else {"belonging": "own", "extends": None, "parentid": None}
             wrong += [f"{k}: в выгрузке {v!r}, в ответе {got.get(k)!r}" for k, v in real.items() if got.get(k) != v]
         real, inner = content(d, o)
-        wrong += [f"{k}: в выгрузке {v!r}, в ответе {c.data['props'][k]!r}" for k, v in real.items() if k in (c.data.get("props") or {}) and c.data["props"][k] != v]
+        wrong += [f"{k}: в выгрузке {v!r}, в ответе {got[k.lower()]!r}" for k, v in real.items() if k.lower() in got and got[k.lower()] != v]
         wrong += [f"{k}: {v!r}" for k, v in (c.data.get("props") or {}).items() if k in ("kind", "ownerKind") and v != o.kind]
+        wrong += [] if agree(free(d), got.get("support") or {}) else [f"support: {got['support']}"]
         absent = [a for a in absent if not any(a.lower() in str(x).lower() for x in c.data.get("limits") or [])]
         lab.add(f"{tid}.props", f"{o.kind}.{o.name}: свойства совпадают с выгрузкой", not wrong, tool="view", param="at", cause="props-wrong", table="Описатели объектов", call=c, expected="значения из XML", actual="\n".join(wrong))
         lab.add(f"{tid}.shown", f"{o.kind}.{o.name}: заданные свойства показаны или названы в limits", not absent, tool="view", param="at", area="answer", sev="minor", cause="props-absent", table="Описатели объектов", call=c,
@@ -285,6 +307,7 @@ def configuration(lab: Lab, d: Dump) -> None:
     odd = [f"{k}: в выгрузке {want.get(k)!r}, в ответе {got.get(k)!r}" for k in {**want, **got} if want.get(k) != got.get(k)]
     named = {k: k.lower() if k.lower() in props else ALIAS.get(k.lower(), "") for k in d.conf.scalars()}
     odd += [f"{k}: в выгрузке {v!r}, в ответе {props.get(named[k])!r}" for k, v in d.conf.scalars().items() if (named[k] in props or k in ("Name", "Version")) and not same(v, props.get(named[k]))]
+    odd += [] if agree(free(d), props.get("support") or {}) else [f"support: {props['support']}"]
     odd += [f"{k}: ветвь повторена" for k, n in Counter(str(b.get("at")) for b in rows).items() if n > 1] + [f"чужая ветвь {b}" for b in rows if not re.fullmatch(r"main:(Configuration\.)?\w+", str(b.get("at")))]
     lab.add("node.Configuration", "Карточка конфигурации: свойства, виды и число объектов", c.ok and not odd, tool="view", param="at", cause="card-wrong", table="Описатели объектов", call=c, expected=f"объектов {len(d.order)}, у каждого вида своё число, свойства из XML", actual="\n".join(odd) if c.ok else "")
     c = lab.call("view", {})
@@ -313,6 +336,7 @@ def branch(lab: Lab, pre: str, o: Node, k: str, nodes: list[Node], counts: dict[
             stray.extend(branches(n, i["at"], c, {}))
             stray.extend(f"{i['at']}: ветви в списке {i['branches']}, в карточке {c.data.get('branches')}" for _ in "1" if "branches" in i and not twigs(i["at"], i["branches"] or [], c.data.get("branches") or []))
             card, got = c.data.get("props") or {}, deep(c.data.get("props"))
+            stray.extend(f"{i['at']}: {x}" for x in filled(n, deep(i.get("props")) | got))
             stray.extend(f"{i['at']}: {x} {got[x.lower()]!r}, в выгрузке {v!r}" for x, v in n.scalars().items() if x not in ("Name", "Synonym", "FillValue") and x.lower() in got and not same(v, got[x.lower()]))
             stray.extend(f"{i['at']}: {x} в списке {v!r}, в карточке {card[x]!r}" for x, v in (i.get("props") or {}).items() if x in card and not agree(v, card[x]))
 
@@ -356,6 +380,7 @@ def modules(lab: Lab, d: Dump) -> None:
             while top and re.match(r"\s*(//|[&#])", lines[top - 1]):
                 top -= 1
             code = re.sub(r"\s", "", re.sub(r"(?i)^\s*(Асинх|Async)\s+", "", "\n".join(lines[w["line"]:w["last"] + 1])))
+            over = next((x.strip() for x in lines[top:w["line"]] if re.match(r"\s*&\w+\(", x)), None)    # чей метод расширяет этот
             say = "\n".join(re.sub(r"^\s*// ?", "", x) for x in lines[top:w["line"]] if re.match(r"\s*//", x))
             inside = [x[1] or "" for x in re.finditer(r"(?im)^\s*#(?:(?:Область|Region)\s+(\w+)|КонецОбласти|EndRegion)", "\n".join(lines[:w["line"]]))]
             seen = [(str(b.get("at") or "").removeprefix(f"{at}.Method.{w['name']}."), b.get("count")) for b in i.get("branches") or []]
@@ -364,6 +389,7 @@ def modules(lab: Lab, d: Dump) -> None:
             real = {"Body": w["last"] - top + 1, "Binding": len(calls) or None}    # Binding бывает и у метода без событий: когда именно, эталон не говорит
             odd = [x for n, x in enumerate(seen) if not re.fullmatch(r"\w+", x[0]) or real.get(*x) != x[1] or x[0] in dict(seen[:n])] + [f"нет {x}" for x in ("Body", *(["Binding"] if form and calls else [])) if x not in dict(seen)]
             facts = {"область": (AREAS.get(inside[-1]) if inside else None, p.get("area")), "ветви": ([], odd), "события": (calls, sorted(events, key=str) if form else events), "адрес": (f"{at}.Method.{w['name']}", i.get("at")), "узел": ("Method", i.get("kind")), "первая строка": (top + 1, p.get("line")), "колонка имени": (lines[w["line"]].find(w["name"]) + 1, p.get("nameColumn")), "описание": (say.strip(), str(p.get("doc") or "").strip()),
+                     "поля описания": ([], [x for x in words(p.get("docFields")) if " ".join(x.split()) not in " ".join(say.split())]), "расширение": ((HOW.get(over.split("(")[0].lower()), over) if over else (None, None), tuple((p.get("extension") or {}).get(x) for x in ("kind", "directive"))),
                      "сигнатура": (True, bool(sig) and code.startswith(re.sub(r"\s", "", sig))), "экспорт": (w["export"], bool(p.get("export"))), "вид": (w["kind"], p.get("methodKind")), "строка имени": (w["line"] + 1, p.get("declarationLine")), "последняя строка": (w["last"] + 1, p.get("endLine")),
                      "параметры": (w["params"], [re.sub(r"(?i)^\s*(Знач|Val)\s+", "", x).split("=")[0].strip() for x in split(sig)])}
             wrong += [f"{w['name']}: {k} - в файле {a!r}, в ответе {b!r}" for k, (a, b) in facts.items() if a != b]
@@ -392,15 +418,17 @@ def modules(lab: Lab, d: Dump) -> None:
             seen = body(c)
         eq = seen.replace("\r\n", "\n").rstrip("\n") == text.rstrip("\n")
         lab.add(f"{tid}.body", f"{path}: текст модуля дословно", eq, tool="view", param="at", sev="crit", cause="module-body", table="Модули BSL", call=c, expected=f"{len(lines)} строк файла", actual="" if eq else first_diff(text, seen))
-        bad = []
+        bad, revs = [], {c.r.get("rev")}
         for w, i in zip(want[:12], items):
             b = lab.view(f"{i['at']}.Body")
+            revs.add(b.r.get("rev"))
             if not b.ok:
                 bad += [] if re.search(r"#L\d+-L\d+", str(b.r.get("next"))) else [f"{w['name']}: {b.r.get('summary')}"]    # длинный метод читают по частям
                 continue
             t = body(b).replace("\r\n", "\n")
             if lines[w["line"]].strip() not in t or lines[w["last"]].strip() not in t.split("\n")[-2:][0] + t.split("\n")[-1]:
                 bad.append(f"{w['name']}: {t[:160]!r}")
+        bad += [f"разный rev у одного модуля: {sorted(map(str, revs))}"] if len(revs - {None}) > 1 else []
         lab.add(f"{tid}.texts", f"{path}: тексты методов", not bad, tool="view", param="at", cause="module-body", table="Модули BSL", expected="от объявления до конца метода", actual="\n".join(bad))
 
     with ThreadPoolExecutor(WORKERS) as pool:
@@ -446,5 +474,5 @@ def heads(lab: Lab) -> None:
     """Заголовки всех удачных ответов основного сервера и числа всех удачных ответов apply."""
     wrote = {k: x for k, x in lab.heads.items() if k.startswith("apply ")}
     odd, bad = [x for x in wrote.values() if x], [x for k, x in lab.heads.items() if x and k not in wrote]
-    lab.add("apply.counts", "Числа ответа apply сходятся со списком changed и с числом операций", bool(wrote) and not odd, tool="apply", param="ops", cause="apply-counts", table="Описатели объектов", expected="effects - строк в changed, operationCount - операций в плане, адреса без повторов", actual="\n".join(odd[:12]))
+    lab.add("apply.counts", "Ответ apply сходится со своим планом, со списком changed и с числом операций", bool(wrote) and not odd, tool="apply", param="ops", cause="apply-counts", table="Описатели объектов", expected="effects - строк в changed, operationCount - операций в плане, адреса без повторов, исполнено то же, что обещал план", actual="\n".join(odd[:12]))
     lab.add("view.heads", "Заголовок ответа называет спрошенный узел и верное число строк", len(lab.heads) > len(wrote) and not bad, tool="view", param="at", cause="card-wrong", table="Описатели объектов", expected="тот же адрес, его вид, total и offset по числу строк", actual="\n".join(bad[:12]))

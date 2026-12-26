@@ -111,7 +111,7 @@ def outside(lab: Lab, b: Bench) -> None:
         c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
         edit("src/Catalogs/Склады.xml", "<CodeLength>9<", "<CodeLength>8<")
         x = b.run(lab, token, again=False)
-        if not lost(x):
+        if not lost(x) or not b.widowed():
             break
         lab.replanned += 1
     lab.add("outside.plan", "Файл изменён после плана - исполнение отказано", x.says("(?i)stale|changed|измен|Склады"), tool="props.set Catalog", area="write", sev="crit", cause="stale", call=x, expected="отказ: исходник изменился", table="Описатели объектов")

@@ -164,7 +164,7 @@ def stops(rep: dict, base: dict | None, diff: dict | None, accept: list[dict]) -
     if diff and "server.start" not in down:    # не запустился: остальное только следствие
         found += [(i, "работало и перестало") for i in diff["regressed"] if i not in down]
         found += [(s["id"], s["what"]) for s in diff["schema"] if s["bad"]]
-        found += [(f["id"], "больше нет ни в одном ответе") for f in diff["fields"]]
+        found += [(f["id"], f["what"]) for f in diff["fields"]]
         if not down:    # после падения не выполнилось почти всё, причина уже названа
             found += [(c["id"], f"раньше проходила, а теперь {c['what']}") for c in diff["vanished"]]
     why: dict[str, str] = {}

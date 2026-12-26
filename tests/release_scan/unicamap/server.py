@@ -367,6 +367,7 @@ class Server:
         """То же, но если работа ушла в фон, дождаться её итога: «Task is still working» приходит с ok: true.
 
         Задание могло закончиться, пока уходило в фон: тогда приходит «Task completed» без итога, и за ним надо сходить один раз."""
+        self.watch()
         gone = set(self.gone)
         r, end = self.ask(name, args, timeout), time.monotonic() + timeout
         if name in ("task.get", "task.cancel"):    # спрашивают о самом задании
@@ -414,10 +415,9 @@ class Server:
         останавливается сам, и сервер поднимает нового. У паники, исключения и снятого процесса код другой."""
         with self.watching:
             now, settled = daemons(self.home), {p for p, n in self.daemons.items() if n < 0}
-            for p in now.keys() - self.exits.keys():
+            for p in now.keys() - (self.exits.keys() - self.gone):    # новому демону мог достаться номер прежнего
                 self.exits[p] = Exit(p)
-            for p in self.exits.keys() - now.keys():
-                self.gone.add(p)
+            self.gone = self.exits.keys() - now.keys()
             for p in sorted(settled - now.keys() - self.starved):
                 code = self.exits[p].code()
                 self.left += code == 0
