@@ -255,7 +255,7 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         return i.endswith(".check") and b.get(f"{i.removesuffix('check')}whole", {}).get("status") == "pass" or i.startswith("param.") and (c.get("tool"), c.get("param")) in live
 
     def gone(i: str, c: dict[str, Any]) -> bool:
-        if c["status"] != "pass" or i not in b and c.get("unit") in torn or (c.get("tool") or "").startswith(apart) or c.get("tool") in whole or (c.get("tool"), c.get("param")) in changed:
+        if c["status"] != "pass" or c["cause"] == "scanner-crash" or i not in b and c.get("unit") in torn or (c.get("tool") or "").startswith(apart) or c.get("tool") in whole or (c.get("tool"), c.get("param")) in changed:
             return False
         return not moot(i, c) if i not in b else b[i]["status"] == "skip" and b[i]["cause"] not in IDLE
     vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} | {"what": "не выполнилась" if i not in b else "пропущена"} for i, c in a.items() if gone(i, c)]

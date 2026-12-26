@@ -93,6 +93,13 @@ class Stops(unittest.TestCase):
         self.new["checks"].append(check("новая", "skip"))
         self.assertEqual(self.why(), {"a": "раньше проходила, а теперь пропущена", "b": "раньше проходила, а теперь не выполнилась"})
 
+    def test_broken_check_of_the_previous_release_is_not_lost(self) -> None:
+        """Проверка самого сканера сорвалась у прошлой версии один раз: такой строки обычно и нет."""
+        self.old["checks"].append(check("scanner.crash.x", cause="scanner-crash"))
+        self.assertEqual(self.why(), {})
+        self.old["checks"].append(check("c"))
+        self.assertEqual(set(self.why()), {"c"})
+
     def test_nothing_left_to_check(self) -> None:
         """Переименование больше не оставляет битых ссылок, и check на них не спрашивают (#3806). Действие параметра видно было по файлам, а теперь у него своя проверка, и она проходит. Сами по себе такие проверки не пропадают."""
         self.old["checks"] = [check("w.whole", "fail"), check("w.check"), check("param.op.p", area="param", tool="op", param="p")]

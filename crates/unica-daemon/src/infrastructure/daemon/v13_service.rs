@@ -812,7 +812,7 @@ where
     }
     let mut page_hits = Vec::new();
     let mut byte_stop = false;
-    for hit in hits.iter().skip(offset).take(binding.page_limit) {
+    for hit in hits.iter().skip(offset).take(50) {
         let mut candidate = page_hits.clone();
         candidate.push(hit.clone());
         let bytes = probe(&candidate);
