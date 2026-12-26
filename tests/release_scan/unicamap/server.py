@@ -262,7 +262,7 @@ class Server:
         self.exits: dict[int, Exit] = {}    # и чем они кончили
         self.lost: list[str] = []    # демоны, которые упали
         self.left = 0    # сколько демонов остановилось самих по своим правилам
-        self.gone: dict[int, float] = {}    # когда замечено, что демона больше нет
+        self.gone: set[int] = set()    # демоны, которых больше нет
         self.watching = threading.Lock()
         self.repeated = 0    # сколько раз сервер просил повторить вызов
         self.starved: set[int] = set()    # живые демоны, при которых не хватило времени: такого сервер снимает, иногда и не сразу
@@ -367,7 +367,7 @@ class Server:
         """То же, но если работа ушла в фон, дождаться её итога: «Task is still working» приходит с ok: true.
 
         Задание могло закончиться, пока уходило в фон: тогда приходит «Task completed» без итога, и за ним надо сходить один раз."""
-        begun = time.monotonic()
+        gone = set(self.gone)
         r, end = self.ask(name, args, timeout), time.monotonic() + timeout
         if name in ("task.get", "task.cancel"):    # спрашивают о самом задании
             return r
@@ -379,14 +379,14 @@ class Server:
                 break
             time.sleep(0.05)
             r = self.ask("task.result", {"taskId": task, "waitMs": 2000}, timeout)
-        return {**r, "_halted": True} if self.orphaned(r, begun) else r
+        return {**r, "_halted": True} if self.orphaned(r, gone) else r
 
-    def orphaned(self, r: dict[str, Any], begun: float) -> bool:
+    def orphaned(self, r: dict[str, Any], before: set[int]) -> bool:
         """Отказало само задание, а за время вызова демон остановился с кодом 0: новый демон чужие задания не продолжает."""
         if r.get("ok") or not any(isinstance(d, dict) and str(d.get("code")).startswith("task_") for d in r.get("diagnostics") or []):
             return False
         self.watch()
-        return any(at >= begun and self.exits[p].code() == 0 for p, at in list(self.gone.items()))
+        return any(self.exits[p].code() == 0 for p in self.gone - before)
 
     def drop(self, task: str, timeout: float) -> dict[str, Any]:
         """Срок вышел: отменить задание и дождаться его конца, иначе оно допишет файлы уже в следующую проверку. Успело закончиться само - это его итог."""
@@ -417,7 +417,7 @@ class Server:
             for p in now.keys() - self.exits.keys():
                 self.exits[p] = Exit(p)
             for p in self.exits.keys() - now.keys():
-                self.gone.setdefault(p, time.monotonic())
+                self.gone.add(p)
             for p in sorted(settled - now.keys() - self.starved):
                 code = self.exits[p].code()
                 self.left += code == 0
