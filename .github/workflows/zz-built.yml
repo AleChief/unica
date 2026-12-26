@@ -1,0 +1,362 @@
+name: Verify the built plugin
+on:
+  push:
+    branches: ['ci/scan-built']
+permissions:
+  contents: read
+jobs:
+  build-tools:
+    name: Build tools (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - id: bootstrap-cleanup-windows
+        name: Check bootstrap smoke process cleanup on Windows
+        if: matrix.target == 'win-x64'
+        run: python -m unittest tests.ci.test_smoke_unica_bootstrap
+      - if: matrix.target == 'win-x64'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          # package.json здесь нет: кэшу пакетов нечего хранить, а в релизном
+          # контуре его и не должно быть.
+          package-manager-cache: false
+      - name: Install pinned Codex CLI on Windows # zizmor: ignore[adhoc-packages] версия закреплена точно и сверяется после установки
+        if: matrix.target == 'win-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global @openai/codex@0.145.0-alpha.18
+          test "$(codex --version)" = "codex-cli 0.145.0-alpha.18"
+      - id: rust-toolchain
+        uses: $/.github/actions/rust-toolchain
+      # Номер alpha есть в Cargo.lock: без этой строки каждая ночь промахивалась бы
+      # мимо кэша и писала новую запись на несколько гигабайт.
+      - id: lock
+        shell: bash
+        run: echo "hash=$(grep -v -- '-alpha\.' Cargo.lock | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      # Сборка тега читает только кэш, записанный прогонами main; pull request
+      # пишет лишь в свою область и до релизной сборки не дотягивается.
+      - id: cargo-cache # zizmor: ignore[cache-poisoning] кэш пишут только прогоны main, pull request в их область не пишет
+        name: Restore Cargo target cache
+        continue-on-error: true
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build/tool-work/${{ matrix.target }}/cargo-target
+          key: cargo-${{ runner.os }}-${{ matrix.target }}-${{ steps.rust-toolchain.outputs.cachekey }}-${{ steps.lock.outputs.hash }}
+      # Скачанные инструменты из tools.lock.json лежат по своей sha256 и сверяются
+      # с ней при каждом чтении, поэтому кеш не может подменить инструмент.
+      - name: Кэш проверенных инструментов # zizmor: ignore[cache-poisoning] запись кеша адресуется sha256 из lock и сверяется с ней при каждом чтении
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/unica-tools
+          key: tool-assets-build-${{ matrix.target }}-${{ hashFiles('plugins/unica/third-party/tools.lock.json') }}
+      - id: build
+        name: Build target bundle and bootstrap
+        if: matrix.target != 'win-x64'
+        run: >
+          python scripts/ci/build-unica-tools.py
+          --repo-root .
+          --target "${{ matrix.target }}"
+          --lock-file plugins/unica/third-party/tools.lock.json
+          --out-dir ".build/tool-bundles/${{ matrix.target }}"
+          --work-dir .build/tool-work
+          --metrics-file ".build/cargo-metrics/${{ matrix.target }}.json"
+      # Компилятор образа сам выбирает набор инструкций C-кода; без проверки
+      # AVX2 доехал до выпуска и ронял загрузчик на старых CPU (#3190).
+      - name: Check linux-x64 binaries need only baseline x86-64
+        if: matrix.target == 'linux-x64'
+        run: >
+          python scripts/ci/check-linux-x64-baseline.py
+          .build/tool-bundles/linux-x64/bin/linux-x64/unica
+          .build/tool-bundles/linux-x64/bootstrap/bin/linux-x64/unica-bootstrap
+      - name: Build, install, and verify local development on Windows
+        if: matrix.target == 'win-x64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_root="$PWD/.build"
+          codex_home="$(cygpath -m "$build_root/codex-home")"
+          CODEX_HOME="$codex_home" \
+            scripts/dev/install-local-unica.sh \
+              --build-dir "$build_root"
+
+          bundle_manifest="$(find "$build_root/tool-artifacts" \
+            -mindepth 2 -maxdepth 2 -name tools.json -print -quit)"
+          if [ -z "$bundle_manifest" ]; then
+            echo "local installer did not produce a tool bundle" >&2
+            exit 66
+          fi
+          bundle_root="$(dirname "$bundle_manifest")"
+          mkdir -p "$PWD/.build/tool-bundles"
+          rm -rf "$PWD/.build/tool-bundles/win-x64"
+          cp -R "$bundle_root" "$PWD/.build/tool-bundles/win-x64"
+      - id: build-metrics
+        name: Report Cargo cache and build metrics
+        if: always()
+        shell: bash
+        env:
+          CACHE_STEP_OUTCOME: ${{ steps.cargo-cache.outcome }}
+          CACHE_HIT: ${{ steps.cargo-cache.outputs.cache-hit }}
+          METRICS_FILE: .build/cargo-metrics/${{ matrix.target }}.json
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -u
+          cache_outcome=miss
+          if [ "$CACHE_STEP_OUTCOME" != "success" ]; then
+            cache_outcome=error
+          elif [ "$CACHE_HIT" = "true" ]; then
+            cache_outcome=exact-hit
+          fi
+          cargo_seconds="$(python -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["cargoBuildSeconds"])' "$METRICS_FILE" 2>/dev/null || true)"
+          if [ -z "$cargo_seconds" ]; then cargo_seconds=unavailable; fi
+          {
+            echo "### Cargo build ($TARGET)"
+            echo
+            echo "- Target: \`$TARGET\`"
+            echo "- Cache outcome: \`$cache_outcome\`"
+            echo "- Cargo build duration: \`$cargo_seconds\` seconds"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Check bundled tool contracts
+        run: >
+          python scripts/ci/check-tool-contracts.py
+          --target "${{ matrix.target }}"
+          --tools-dir ".build/tool-bundles/${{ matrix.target }}/bin/${{ matrix.target }}"
+      # Alpha ставят без маркетплейса, поэтому его выпуск несёт полный набор:
+      # ядро и движки рядом, как в пакете плагина под одну цель.
+      - id: alpha-full-set
+        name: Package the full alpha set
+        if: ${{ contains(env.RELEASE_TAG, '-alpha.') }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          python scripts/ci/package-unica-plugin.py \
+            --repo-root . \
+            --tools-root ".build/tool-bundles/$TARGET" \
+            --lock-file plugins/unica/third-party/tools.lock.json \
+            --out-dir .build/alpha-package \
+            --marketplace-name unica-dev \
+            --local-debug-target "$TARGET"
+          tar -czf ".build/unica-full-$TARGET.tar.gz" -C .build/alpha-package/marketplace/plugins unica
+      - if: ${{ contains(env.RELEASE_TAG, '-alpha.') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-full-${{ matrix.target }}
+          path: .build/unica-full-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - id: package-runtime
+        name: Package deterministic runtime
+        run: >
+          python scripts/ci/package-unica-runtime.py
+          --bundle-root ".build/tool-bundles/${{ matrix.target }}"
+          --out-dir ".build/runtime-assets/${{ matrix.target }}"
+      - id: verify-runtime
+        name: Verify local runtime asset pair
+        run: >
+          python scripts/ci/verify-release-assets.py
+          --asset-dir ".build/runtime-assets/${{ matrix.target }}"
+          --target "${{ matrix.target }}"
+          --source local-build
+          --report ".build/runtime-assets/${{ matrix.target }}/asset-verification-${{ matrix.target }}.json"
+      - id: extract-runtime
+        name: Extract deterministic runtime for MCP smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          runtime_root=".build/runtime-smoke/${{ matrix.target }}"
+          mkdir -p "$runtime_root"
+          tar -xzf ".build/runtime-assets/${{ matrix.target }}/unica-runtime-${{ matrix.target }}.tar.gz" \
+            -C "$runtime_root"
+          # Этот смоук проверяет сам runtime и требует настоящий поиск. Тонкое
+          # ядро движков не несёт, поэтому прямому запуску явно даём проверенные
+          # файлы той же target-сборки. Доставку проверяют bootstrap-пробы.
+          cp -R ".build/tool-bundles/${{ matrix.target }}/bin/${{ matrix.target }}/." \
+            "$runtime_root/bin/${{ matrix.target }}/"
+      - name: Verify Windows Job Object root and child cleanup
+        if: matrix.target == 'win-x64'
+        shell: bash
+        timeout-minutes: 1
+        run: >-
+          python tests/ci/test_smoke_unica_mcp.py
+          SmokeUnicaMcpTests.test_windows_job_object_reaps_root_and_child
+      - id: mcp-smoke
+        name: Smoke packaged Unica MCP
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          runtime_root=".build/runtime-smoke/${{ matrix.target }}"
+          executable="$runtime_root/bin/${{ matrix.target }}/unica"
+          if [ "${{ matrix.target }}" = "win-x64" ]; then executable="${executable}.exe"; fi
+          python scripts/ci/smoke-unica-mcp.py \
+            --binary "$executable" \
+            --plugin-root "$runtime_root" \
+            --total-timeout-seconds 120
+      - id: wire-native
+        name: Probe modern package wire profiles with and without Tasks
+        shell: bash
+        env:
+          UNICA_PROVIDER_STATE_DIR: ${{ runner.temp }}/unica-p0-${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          executable=".build/tool-bundles/$TARGET/bin/$TARGET/unica"
+          if [ "$TARGET" = "win-x64" ]; then executable="${executable}.exe"; fi
+          for profile in native direct; do
+            tasks=off
+            if [ "$profile" = native ]; then tasks=on; fi
+            python scripts/ci/probe-unica-wire.py \
+              --binary "$executable" \
+              --protocol-version 2026-07-28 \
+              --tasks-capability "$tasks" \
+              --profile "$profile" \
+              --target "$TARGET" \
+              --output ".build/p0-wire/$profile-$TARGET.json"
+          done
+      - id: wire-compat
+        name: Probe compatibility package wire profile
+        shell: bash
+        env:
+          UNICA_PROVIDER_STATE_DIR: ${{ runner.temp }}/unica-p0-${{ matrix.target }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          executable=".build/tool-bundles/$TARGET/bin/$TARGET/unica"
+          if [ "$TARGET" = "win-x64" ]; then executable="${executable}.exe"; fi
+          python scripts/ci/probe-unica-wire.py \
+            --binary "$executable" \
+            --protocol-version 2025-06-18 \
+            --tasks-capability off \
+            --profile compatibility \
+            --target "$TARGET" \
+            --output ".build/p0-wire/compatibility-$TARGET.json"
+      - name: Stage exact bootstrap payload
+        shell: bash
+        run: |
+          bootstrap_name=unica-bootstrap
+          if [ "${{ matrix.target }}" = "win-x64" ]; then bootstrap_name="${bootstrap_name}.exe"; fi
+          destination=".build/bootstrap-artifacts/${{ matrix.target }}/bootstrap/bin/${{ matrix.target }}"
+          mkdir -p "$destination"
+          cp ".build/tool-bundles/${{ matrix.target }}/bootstrap/bin/${{ matrix.target }}/${bootstrap_name}" "$destination/"
+      # Побочные артефакты сборки носят имена вне `unica-runtime-*`: этим
+      # паттерном публикация выпуска забирает архивы ядра, и совпадать с ним
+      # должны только они (#701).
+      - name: Upload runtime metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-metadata-${{ matrix.target }}
+          # Разрез поставки: по архиву на артефакт, и у каждого свои
+          # метаданные. Имя ядра здесь отобрало бы у выпуска движки.
+          path: .build/runtime-assets/${{ matrix.target }}/*-runtime-${{ matrix.target }}.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload runtime verification evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-asset-verification-${{ matrix.target }}
+          path: .build/runtime-assets/${{ matrix.target }}/asset-verification-${{ matrix.target }}.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload bootstrap payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-bootstrap-${{ matrix.target }}
+          path: .build/bootstrap-artifacts/${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload P0 wire evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-wire-${{ matrix.target }}
+          path: .build/p0-wire
+          if-no-files-found: error
+          retention-days: 1
+      - name: Upload required runtime archive
+        if: ${{ matrix.target == 'linux-x64' || (matrix.target == 'darwin-arm64' && github.event_name != 'push') || env.RELEASE_TAG != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-runtime-${{ matrix.target }}
+          path: .build/runtime-assets/${{ matrix.target }}/*-runtime-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Stage BSP assessment engine
+        if: matrix.target == 'linux-x64'
+        run: >
+          python scripts/ci/stage-unica-assessment-engine.py
+          --bundle-root .build/tool-bundles/linux-x64
+          --out-archive .build/unica-assessment-engine-linux-x64.tar.gz
+          --artifact bsl-analyzer
+      - name: Upload BSP assessment engine
+        if: matrix.target == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-assessment-engine-linux-x64
+          # Zipped workflow artifacts normalize files to 0644. The inner tar
+          # keeps the verified executable modes needed by both engines.
+          path: .build/unica-assessment-engine-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+      - name: Stage release scan engines
+        if: matrix.target == 'linux-x64'
+        run: >
+          python scripts/ci/stage-unica-assessment-engine.py
+          --bundle-root .build/tool-bundles/linux-x64
+          --out-archive .build/unica-scan-engines-linux-x64.tar.gz
+          --artifact bsl-analyzer
+          --artifact v8-runner
+      - name: Upload release scan engines
+        if: matrix.target == 'linux-x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unica-scan-engines-linux-x64
+          path: .build/unica-scan-engines-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  release-scan:
+    name: Release scan
+    needs: build-tools
+    permissions:
+      contents: read
+    uses: $/.github/workflows/release-scan.yml
+    with:
+      built: true
+      publish: ${{ github.event_name == 'push' }}
+      ref: ${{ github.sha }}
+
+  bare:
+    needs: build-tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - uses: actions/download-artifact@v8
+        with: { name: unica-runtime-linux-x64, path: rt }
+      - env: { PYTHONUTF8: '1' }
+        run: |
+          mkdir plugin; for a in rt/*.tar.gz; do tar -xzf "$a" -C plugin; done; find plugin -type f | head -20
+          code=0; python tests/release_scan/scan.py --plugin plugin/bin/linux-x64/unica --source . --out out > log.txt 2>&1 || code=$?
+          echo "=== ядро без движков: код $code, ждали 3"; tail -c 5000 log.txt; [ $code = 3 ]
