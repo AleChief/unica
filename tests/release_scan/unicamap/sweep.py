@@ -9,6 +9,7 @@ from typing import Any
 from .bench import Bench, Pool, delta
 from .lab import Lab
 from .reads import deep, same
+from .server import halted
 from .truth import RU, Dump, Node
 from .units import params_of
 
@@ -91,11 +92,14 @@ def prop(lab: Lab, b: Bench, o: Node, unit: str, f: str, vals: list[Any]) -> Non
         lab.add(cid, f"{ru}: свойство {f}", None, tool=unit, param=f, area="param", expected="значение, которое сканер умеет подобрать", actual="схема не подсказывает значение", cause="no-value")
         return
     refused, wrong, unseen, stray, done = [], [], [], [], 0
-    last = None
+    last, cut, dark = None, False, False    # сорвался вызов записи; сорвалось чтение записанного
     for v in vals:
         b.back()
         c, token = b.plan(lab, o.address, {"op": "props.set", "args": {"values": {f: v}}})
         last = c
+        if halted(c.r):
+            cut = True
+            continue
         if not c.ok:
             if c.code not in ("no_change", "already_satisfied"):
                 refused.append(f"{v!r}: {c.r.get('summary')}")
@@ -103,6 +107,9 @@ def prop(lab: Lab, b: Bench, o: Node, unit: str, f: str, vals: list[Any]) -> Non
         before = b.read(path)
         if token:
             x = b.run(lab, token)
+            if halted(x.r):
+                cut = True
+                continue
             if not x.ok:
                 refused.append(f"{v!r}: план принят, исполнение отказано: {x.r.get('summary')}")
                 continue
@@ -124,13 +131,14 @@ def prop(lab: Lab, b: Bench, o: Node, unit: str, f: str, vals: list[Any]) -> Non
         if others:
             stray.append(f"{v!r}: изменены другие файлы {others[:3]}")
         r = lab.view(o.address, b.server)
+        dark = dark or halted(r.r)
         seen = deep(r.data.get("props"))
         if f.lower() in seen and not same(v, seen[f.lower()]) and got:
             unseen.append(f"{v!r}: view показывает {seen[f.lower()]!r}")
-    lab.add(cid, f"{ru}: {f} - каждое значение из схемы принято и записано", not refused and not wrong, tool=unit, param=f, area="write", cause="value-refused" if refused else "value-not-written", call=last, expected="значение в XML", actual="\n".join(refused + wrong)[:1500])
-    if done:
-        lab.add(f"{cid}.only", f"{ru}: {f} - изменено только это свойство", not stray, tool=unit, param=f, area="write", cause="stray-change", call=last, expected="одно свойство", actual="\n".join(stray))
-        lab.add(f"{cid}.seen", f"{ru}: {f} - view показывает записанное", not unseen, tool=unit, param=f, area="answer", cause="write-not-seen", call=last, expected="новое значение", actual="\n".join(unseen))
+    lab.add(cid, f"{ru}: {f} - каждое значение из схемы принято и записано", not refused and not wrong, tool=unit, param=f, area="write", cause="value-refused" if refused else "value-not-written", call=last, expected="значение в XML", actual="\n".join(refused + wrong)[:1500], cut=cut)
+    if done or cut or refused:    # ни одно значение не записано: проверять нечего, но и пропасть проверка не должна
+        lab.add(f"{cid}.only", f"{ru}: {f} - изменено только это свойство", not stray if done else None, tool=unit, param=f, area="write", cause="stray-change" if done else "no-answer" if cut else "refused", call=last, expected="одно свойство", actual="\n".join(stray), cut=cut)
+        lab.add(f"{cid}.seen", f"{ru}: {f} - view показывает записанное", not unseen if done else None, tool=unit, param=f, area="answer", cause="write-not-seen" if done else "no-answer" if cut else "refused", call=last, expected="новое значение", actual="\n".join(unseen), cut=cut or dark)
 
 
 # ─────────────── составные операции: каждый параметр должен что-то менять ───────────────
@@ -202,19 +210,23 @@ def members(lab: Lab, pool: Pool) -> None:
                 if not c.ok:
                     return c, "отказ: " + str(c.r.get("summary"))
                 x = b.run(lab, token) if token else c
+                if not x.ok:
+                    return x, "отказ: план принят, исполнение отказано: " + str(x.r.get("summary"))
                 from .writes import current
                 return x, "\n".join(p + "\n" + re.sub(r"[0-9a-f]{8}-[0-9a-f-]{27}", "", (d or b"").decode("utf-8", "replace")) for p, d in sorted(current(b).items()))
-            _, zero = act(base)
-            out, refused, last = {}, [], None
+            last, zero = act(base)
+            out, refused, cut = {}, [], bool(last) and halted(last.r)
             for v in vals:
                 last, got = act({**base, f: v})
-                if got.startswith("отказ: "):
+                if halted(last.r):
+                    cut = True
+                elif got.startswith("отказ: "):
                     refused.append(f"{v!r}: {got[7:]}")
                 else:
                     out[str(v)] = got
-            lab.add(cid, f"{title} - допустимые значения приняты", not refused, tool=unit, param=f, area="param", cause="value-refused", call=last, expected="каждое значение из схемы принято", actual="\n".join(refused[:8]))
-            if out:
+            lab.add(cid, f"{title} - допустимые значения приняты", not refused, tool=unit, param=f, area="param", cause="value-refused", call=last, expected="каждое значение из схемы принято", actual="\n".join(refused[:8]), cut=cut)
+            if out or cut or refused:
                 silent = [v for v, g in out.items() if g == zero and len(out) == 1] or ([] if len(set(out.values())) == len(out) else [f"{len(out)} значений дают {len(set(out.values()))} разных записей"])
-                lab.add(f"{cid}.effect", f"{title} - меняет записанное", not silent, tool=unit, param=f, area="param", cause="param-no-effect", call=last, expected="разные значения - разная запись", actual=str(silent))
+                lab.add(f"{cid}.effect", f"{title} - меняет записанное", not silent if out and not cut else None, tool=unit, param=f, area="param", cause="no-answer" if cut else "param-no-effect" if out else "refused", call=last, expected="разные значения - разная запись", actual=str(silent))
     with ThreadPoolExecutor(len(pool.all)) as ex:
         list(ex.map(lambda j: lab.safe(f"member.{j[6]}.{j[4]}", one, j), jobs))

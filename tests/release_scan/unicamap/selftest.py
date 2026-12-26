@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import re
 
-from . import finds, reads, writes
+from . import finds, reads, report, writes
 from .bench import Bench, delta
 from .integrity import problems
 from .lab import Lab
@@ -34,11 +34,12 @@ def run(lab: Lab) -> None:
 
 DAMAGE = [   # файл, было, стало, проверки, которые обязаны упасть
     ("Catalogs/Склады.xml", "<CodeLength>9<", "<CodeLength>8<", ["node.Catalog.Склады.props"]),
-    ("Configuration.xml", "<Catalog>Договоры</Catalog>", "", ["list.Catalog", "node.Catalog.Договоры"]),
+    ("Configuration.xml", "<Catalog>Договоры</Catalog>", "", ["list.Catalog", "node.Catalog.Договоры", "node.Configuration"]),
     ("Documents/ЗаказПокупателя.xml", "<Name>Контрагент</Name>", "<Name>Клиент</Name>", ["part.Document.ЗаказПокупателя.Attribute"]),
     ("Constants/ОсновнойСклад.xml", "cfg:CatalogRef.Склады", "cfg:CatalogRef.Договоры", ["search.refs.Catalog.Склады.Constant.ОсновнойСклад"]),
     ("Catalogs/Контрагенты.xml", "cfg:CatalogRef.Договоры", "cfg:CatalogRef.Номенклатура", ["part.Catalog.Контрагенты.Attribute.ОсновнойДоговор.type"]),
     ("CommonModules/Цены/Ext/Module.bsl", "Пересчитать", "Перечислить", ["module.CommonModules/Цены/Ext/Module.methods"]),
+    ("DataProcessors/ЗагрузкаЦен/Forms/ФормаСобытий/Ext/Form.xml", ">ФайлОчистка<", ">ФайлОткрытие<", ["module.DataProcessors/ЗагрузкаЦен/Forms/ФормаСобытий/Ext/Form/Module.facts"]),
     ("CommonModules/Запуск/Ext/Module.bsl", "Процедура ", "\r\nПроцедура ", ["module.CommonModules/Запуск/Ext/Module.facts", "module.CommonModules/Запуск/Ext/Module.body"]),
 ]
 
@@ -59,9 +60,10 @@ def damage(lab: Lab, b: Bench, d: Dump) -> None:
         other.safe(f.__name__, f, other, small)
     lab.count += other.count
     b.back()
-    seen = {c["id"]: c["status"] for c in other.checks}
+    seen, cut = {c["id"]: c["status"] for c in other.checks}, report.halted({"checks": other.checks})
     for i in (i for *_, ids in DAMAGE for i in ids if clean.get(i) in ("pass", None)):    # упавшая и без порчи ничего не докажет; проверки, которой нет, - ошибка списка
-        lab.add(f"scanner.damage.{i}", f"На испорченной выгрузке падает: {i}", seen.get(i) == "fail", tool="view", area="source", cause="scanner", expected="fail", actual=str(seen.get(i)))
+        fell = seen.get(i) == "fail"
+        lab.add(f"scanner.damage.{i}", f"На испорченной выгрузке падает: {i}", None if cut and not fell else fell, tool="view", area="source", cause="no-answer" if cut and not fell else "scanner", expected="fail", actual=str(seen.get(i)))
     sabotage(lab, b)
 
 
@@ -73,9 +75,10 @@ def sabotage(lab: Lab, b: Bench) -> None:
     b.back()
     writes.scenario(other, b, "allowed", "main", "src/", good._replace(refuse="нет такой причины"))
     b.back()
-    seen = {c["id"]: c["status"] for c in other.checks}
+    seen, cut = {c["id"]: c["status"] for c in other.checks}, report.halted({"checks": other.checks})
     for i, title in (("wrong.xml", "результата нет в файлах"), ("allowed", "недопустимая запись принята")):
-        lab.add(f"scanner.damage.{i}", f"Проверка записи замечает: {title}", seen.get(i) == "fail", tool="apply", area="source", cause="scanner", expected="fail", actual=str(seen))
+        fell = seen.get(i) == "fail"
+        lab.add(f"scanner.damage.{i}", f"Проверка записи замечает: {title}", None if cut and not fell else fell, tool="apply", area="source", cause="no-answer" if cut and not fell else "scanner", expected="fail", actual=str(seen))
 
 
 def uncovered(lab: Lab) -> None:

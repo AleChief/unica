@@ -8,9 +8,9 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, NamedTuple
 
-from .bench import Bench, Pool
+from .bench import Bench, Pool, lost
 from .lab import Lab, time_left
-from .server import working
+from .server import halted, working
 from .truth import Dump
 from .units import params_of
 
@@ -106,15 +106,19 @@ def outside(lab: Lab, b: Bench) -> None:
     lab.add("outside.broken", "Повреждённый описатель назван в отказе, соседний объект читается", not c.ok and "Договоры" in str(c.r.get("summary")) and bool(c.code) and good.ok, tool="view", param="at", cause="broken-hidden", table="Описатели объектов", call=c if c.ok or good.ok else good,
             expected="отказ на main:Catalog с именем файла Договоры, main:Catalog.Склады читается")
     b.back()
-    # план построен, а файл изменился до исполнения
-    c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
-    edit("src/Catalogs/Склады.xml", "<CodeLength>9<", "<CodeLength>8<")
-    x = b.run(lab, token)
+    for _ in range(2):    # план построен, а файл изменился до исполнения. Второй раз - если план пропал вместе с демоном
+        b.back()
+        c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
+        edit("src/Catalogs/Склады.xml", "<CodeLength>9<", "<CodeLength>8<")
+        x = b.run(lab, token, again=False)
+        if not lost(x):
+            break
+        lab.replanned += 1
     lab.add("outside.plan", "Файл изменён после плана - исполнение отказано", x.says("(?i)stale|changed|измен|Склады"), tool="props.set Catalog", area="write", sev="crit", cause="stale", call=x, expected="отказ: исходник изменился", table="Описатели объектов")
     b.back()
     c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
     first = b.run(lab, token)
-    x = b.run(lab, token)
+    x = b.run(lab, b.token, again=False)
     lab.add("outside.twice", "Повтор исполненного токена не выдан за новую запись", first.ok and (x.says("(?i)token|plan|токен|план") or x.ok and bool(re.search("(?i)repeat|already", str(x.r)))), tool="apply", param="executionToken", area="write", sev="minor", cause="token-repeat", call=x, expected="отказ либо признак повтора")
     b.back()
 
@@ -130,21 +134,23 @@ def advice(lab: Lab, hints: list[tuple[str, dict, str]]) -> None:
             seen.setdefault(json.dumps([t, a], ensure_ascii=False, sort_keys=True), (t, a, src))
     bad, n = sorted({f"после {src}: подсказан инструмент {t!r}, которого нет" for t, _, src in hints if t not in lab.schema}), 0
     pick = list(seen.values())
-    pick = pick[::max(1, len(pick) // 160)]
+    pick, cut = pick[::max(1, len(pick) // 160)], 0
     with ThreadPoolExecutor(6) as ex:
         for (t, a, src), c in zip(pick, ex.map(lambda h: lab.call(h[0], h[1]), pick)):
-            n += 1
-            if not c.ok:
+            n, cut = n + 1, cut + halted(c.r)
+            if not c.ok and not halted(c.r):
                 bad.append(f"после {src}: {t} {json.dumps(a, ensure_ascii=False)} → {c.r.get('summary')}")
     lab.add("next.keys", "Аргументы подсказки лежат в одном и том же поле", len(lab.next_keys) == 1, tool="apply", param="executionToken", area="contract", sev="minor", cause="next-keys", expected="одно имя поля", actual=json.dumps(lab.next_keys, ensure_ascii=False))
-    lab.add("next.works", "Вызовы, подсказанные в next, выполняются", not bad and n > 0, tool="view", param="at", area="contract", cause="next-broken", expected=f"{n} подсказок работают", actual="\n".join(bad[:12]))
+    lab.add("next.works", "Вызовы, подсказанные в next, выполняются", not bad and n > 0, tool="view", param="at", area="contract", cause="next-broken", expected=f"{n} подсказок работают", actual="\n".join(bad[:12]), cut=cut)
 
 
 def tools(lab: Lab) -> None:
     r = lab.s.rpc("tools/list")
-    tools = {t["name"]: t for t in (r.get("result") or {}).get("tools") or []}
+    rows = (r.get("result") or {}).get("tools") or []
+    tools = {t["name"]: t for t in rows}
     for t in ("view", "apply", "resolve", "search", "check", "diff", "run", "docs", "dependencies.install", "task.get", "task.result", "task.cancel"):
         lab.add(f"tool.{t}", f"Инструмент unica.{t} опубликован", f"unica.{t}" in tools, tool=t, area="tool", sev="crit", cause="tool-lost", expected="есть в tools/list")
+    lab.add("tool.twins", "Каждый инструмент опубликован один раз", bool(rows) and len(tools) == len(rows), tool="view", area="tool", cause="tool-lost", expected=len(rows), actual=len(tools))
     for name, t in tools.items():
         lab.schema[name.removeprefix("unica.")] = {"group": "tools", "fields": params_of(t.get("inputSchema")), "at": "", "about": t.get("description", ""), "required": (t.get("inputSchema") or {}).get("required") or []}
 
@@ -179,9 +185,11 @@ def protocol(lab: Lab) -> None:
         lab.add(f"view.offset.{off}", f"offset={off}: страница с нужного места", c.ok and c.data["items"] == items[want:want + 2] and c.data.get("offset") == off and c.data.get("total") == len(items), tool="view", param="offset", area="param", cause="paging", call=c, expected=[i["at"] for i in items][want:want + 2])
     c = lab.call("view", {"at": "main:Catalog", "from": "ск"})
     n = next((n for n, i in enumerate(items) if i.get("at") == "main:Catalog.Склады"), 0)
-    lab.add("view.from", "from находит первое имя с этим началом", c.ok and n > 0 and c.data.get("items") == items[n:] and c.data.get("offset") == n, tool="view", param="from", area="param", cause="paging", call=c, expected="main:Catalog.Склады первым")
+    lab.add("view.from", "from находит первое имя с этим началом", c.ok and n > 0 and c.data.get("items") == items[n:] and (c.data.get("offset"), c.data.get("total")) == (n, len(items)), tool="view", param="from", area="param", cause="paging", call=c, expected="main:Catalog.Склады первым")
     c = lab.call("view", {"at": "main:Catalog", "from": "яяя"})
-    lab.add("view.from.none", "from без совпадений - пустая страница", c.ok and not c.data.get("items") and c.data.get("offset") == c.data.get("total"), tool="view", param="from", area="param", cause="paging", call=c, expected="offset = total")
+    lab.add("view.from.none", "from без совпадений - пустая страница", c.ok and not c.data.get("items") and c.data.get("offset") == c.data.get("total") == len(items), tool="view", param="from", area="param", cause="paging", call=c, expected="offset = total")
+    c, parts = lab.pages("view", {"at": "main:Catalog", "limit": 2})
+    lab.add("view.cursor", "Список страницами по 2 равен списку целиком", c.ok and len(items) > 2 and parts == items, tool="view", param="cursor", area="param", cause="paging", call=c, expected=[i.get("at") for i in items], actual=parts if c.ok else "")
 
 
 def service(lab: Lab, b: Bench) -> None:
@@ -213,10 +221,11 @@ def service(lab: Lab, b: Bench) -> None:
             missing, fine = lab.absent(r), bool(r.get("ok"))    # отказ - не «ответ пришёл сразу»
             lab.add(f"task.{t}", what, None if missing or fine else False, tool=f"task.{t}", param="taskId", cause="no-engine" if missing else "no-task" if fine else "task", table="Задания", expected="номер задания", actual=str(r.get("summary")))
     c = lab.call("run", {})
-    ops = {o["op"]: o for o in c.data.get("operations") or []}
+    rows = c.data.get("operations") or []
+    ops = {o["op"]: o for o in rows}
     want = ["extension.check", "infobase.create", "push", "pull", "make", "launch", "test.yaxunit", "infobase.dump", "infobase.restore", "extensions.list", "download", "web.publish"]
     engine = lab.s.plugin.runner
-    lab.add("run.list", "Словарь операций запуска", c.ok and set(want) <= set(ops) if engine else None, tool="run", param="op", table="Запуск 1С", call=c, expected=want, actual=sorted(ops), cause="run" if engine else "no-engine")
+    lab.add("run.list", "Словарь операций запуска", c.ok and set(want) <= set(ops) and len(ops) == len(rows) if engine else None, tool="run", param="op", table="Запуск 1С", call=c, expected=want, actual=sorted(o["op"] for o in rows), cause="run" if engine else "no-engine")
     for n, o in ops.items():
         takes = params_of(o.get("argsSchema"))
         lab.schema[f"run {n}"] = {"group": "run", "fields": takes, "at": "", "required": (o.get("argsSchema") or {}).get("required") or [], "about": o.get("description", "")}
@@ -239,12 +248,17 @@ def service(lab: Lab, b: Bench) -> None:
 GIT = {f"repository.{x}" for x in ("attributes", "config_dump_info", "discovery", "generated_paths", "ignore", "index", "index_eol", "lfs", "working_eol")}
 
 
+def twin(x: dict[str, Any], before: list[dict[str, Any]]) -> bool:
+    """Такая строка уже была: вторая отличается от неё только лишним полем. Лишнее место - набор, свойство, строка - это уже другая строка."""
+    return any(all(x[k] == y[k] for k in x.keys() & y.keys()) and not {"sourceSet", "metadataPath", "field", "path", "line", "at"} & (x.keys() ^ y.keys()) for y in before)
+
+
 def valid(lab: Lab, dumps: list[Dump]) -> None:
     """На исправной выгрузке валидаторы не находят ошибок."""
     def one(o: Any) -> None:
         c, got = lab.pages("check", {"at": o.address, "limit": 50}, "diagnostics")
         runs = [*(c.data.get("validators") or []), "bsl"]
-        err = [x for n, x in enumerate(got) if x.get("severity") not in ("error", "warning", "info", "hint") or not x.get("message") or x["severity"] == "error" and x.get("validator") != "bsl" or x.get("validator") not in runs or x.get("metadataPath", o.address.split(":")[1]) != o.address.split(":")[1] or x in got[:n]]
+        err = [x for n, x in enumerate(got) if x.get("severity") not in ("error", "warning", "info", "hint") or not x.get("message") or x["severity"] == "error" and x.get("validator") != "bsl" or x.get("validator") not in runs or x.get("metadataPath", o.address.split(":")[1]) != o.address.split(":")[1] or twin(x, got[:n])]
         if c.data.get("status") not in ("passed", "readable") and not any(x.get("severity") == "error" for x in got):
             err.append({"message": f"status {c.data.get('status')}, а ошибок нет"})
         lab.add(f"valid.{o.address.replace(':', '.')}", f"check: {o.address} исправен", c.ok and not err, tool="check", param="at", cause="check-false", table="Валидаторы", call=c, expected="ни одной ошибки описателя", actual="\n".join(str(x.get("message") or x) for x in err[:6]) if c.ok else "")
@@ -253,10 +267,10 @@ def valid(lab: Lab, dumps: list[Dump]) -> None:
     c = lab.call("check", {})
     rows = c.data.get("checks") or []    # рабочая область прогона - не репозиторий git, поэтому его проверки пройти не могут
     # новая проверка области или репозитория не ошибка, если она не провалена
-    odd = [x for n, x in enumerate(rows) if x in rows[:n] or x.get("status") not in (("notRun", "failed", *(() if x.get("id") in GIT else ("passed",))) if x.get("scope") == "repository" else ("passed",)) or not x.get("id") or not x.get("scope") or x.get("sourceSet", "main") not in ("main", "ext")]
+    odd = [x for n, x in enumerate(rows) if twin(x, rows[:n]) or x.get("status") not in (("notRun", "failed", *(() if x.get("id") in GIT else ("passed",))) if x.get("scope") == "repository" else ("passed",)) or not x.get("id") or not x.get("scope") or x.get("sourceSet", "main") not in ("main", "ext")]
     ready = [c.data.get(k) for k in ("status", "ready", "discoveredReady", "repositoryReady", "readinessState")]
     notes = c.data.get("diagnostics") or []
-    odd += [x for n, x in enumerate(notes) if x in notes[:n] or not x.get("message") or x.get("severity") not in ("error", "warning", "info", "hint") or x["severity"] == "error" and x.get("scope") != "repository"]
+    odd += [x for n, x in enumerate(notes) if twin(x, notes[:n]) or not x.get("message") or x.get("severity") not in ("error", "warning", "info", "hint") or x["severity"] == "error" and x.get("scope") != "repository"]
     odd += [{"diagnosticCount": c.data.get("diagnosticCount")}] if c.data.get("diagnosticCount") != len(notes) else []
     lab.add("valid.workspace", "check без адреса: рабочая область готова", c.ok and ready == ["passed", True, True, False, "complete"] and bool(rows) and not odd, tool="check", param=None, cause="check-false", table="Валидаторы", call=c, expected="ready: true, проверки рабочей области пройдены, проверки репозитория - нет", actual=f"{ready}, {odd}" if c.ok else "")
 

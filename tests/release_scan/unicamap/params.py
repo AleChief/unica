@@ -26,8 +26,9 @@ def service(lab: Lab, b: Bench) -> None:
     c = lab.call("check", {**at, "limit": 1}, b.server)
     whole = lab.pages("check", {**at, "limit": 50}, "diagnostics", b.server)[1]
     parts = lab.pages("check", {**at, "limit": 1}, "diagnostics", b.server)[1]
-    lab.add("check.limit", "limit=1: одна диагностика на странице", len(whole) > 1 and c.data.get("diagnostics") == whole[:1], tool="check", param="limit", area="param", cause="paging", table="Валидаторы", call=c, expected="одна диагностика")
-    lab.add("check.cursor", "Диагностики по одной равны всему списку", len(whole) > 1 and parts == whole, tool="check", param="cursor", area="param", cause="paging", table="Валидаторы", call=c, expected=len(whole), actual=len(parts))
+    both = all(any(x in str(m.get("message")) for m in whole) for x in ("НетРегистра", "НетТакого"))    # иначе две диагностики могут быть об одной поломке
+    lab.add("check.limit", "limit=1: одна диагностика на странице", both and c.data.get("diagnostics") == whole[:1], tool="check", param="limit", area="param", cause="paging", table="Валидаторы", call=c, expected="одна диагностика")
+    lab.add("check.cursor", "Диагностики по одной равны всему списку", both and parts == whole, tool="check", param="cursor", area="param", cause="paging", table="Валидаторы", call=c, expected=f"{len(whole)}, среди них обе поломки", actual=len(parts))
     b.back()
     c = lab.call("dependencies.install", {"components": ["bsl-analyzer"], "version": "9.9.9"})
     lab.add("deps.version", "version чужого компонента: названо, к чему она относится", not c.ok and "version" in str(c.r.get("summary")) and bool(c.code), tool="dependencies.install", param="version", area="param", cause="refusal-vague", table="Движки", call=c, expected="отказ называет version")

@@ -20,8 +20,8 @@ SERVER = ("server.start", "server.alive")
 QUIET = ("source",)    # на выпуск не влияют: это проверки самого сканера, а не ответов
 # Поиск по символам зависит от того, успел ли движок построить индекс: в сравнение версий не входит, на карте остаётся.
 LUCK = ("search.symbol",)
-# Пропуск по делу: нет движка или загрузчика, работа не ушла в фон, операция вправе отказать. Пропажей проверки он не считается.
-IDLE = ("no-engine", "no-boot", "no-task", "refused")
+# Пропуск по делу: нет движка или загрузчика, работа не ушла в фон, операция отказала, вызов сорвался из-за самого прогона. Пропажей проверки он не считается.
+IDLE = ("no-engine", "no-boot", "no-task", "refused", "no-answer")
 # Не прошла такая проверка - остальные из её раздела не выполняются или ничего не значат.
 GATES = ("graph.ready", "docs.rule", "run.list", "deps", "outside.plan")
 
@@ -49,6 +49,11 @@ def idle(rep: dict[str, Any]) -> int:
 def cut(rep: dict[str, Any]) -> list[str]:
     """Почему отчёт неполный: упал сервер, сломалась проверка или не прошла самопроверка сканера. Такому отчёту верить нельзя."""
     return [c["title"] for c in rep["checks"] if c["status"] == "fail" and (c["id"] in SERVER or blind(c) or c["cause"] == "scanner-crash" and not quiet(c))]
+
+
+def halted(rep: dict[str, Any]) -> list[str]:
+    """Проверки, которых не выполнить из-за самого прогона: машина занята или вышел срок сканера."""
+    return [c["id"] for c in rep["checks"] if c["cause"] == "no-answer" and c["status"] == "skip"]
 
 
 def shaky(rep: dict[str, Any]) -> list[str]:
@@ -240,8 +245,10 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     whole = {s["tool"] for s in schema if s["bad"] and ("param" not in s or s["param"] in new["schema"][s["tool"]]["required"])}
     changed = {(s["tool"], s["param"]) for s in schema if s["bad"] and "param" in s}
 
+    torn = {c.get("unit") for c in b.values() if c["cause"] == "no-answer"}    # шаг сорвался, и до остальных его проверок дело не дошло
+
     def gone(i: str, c: dict[str, Any]) -> bool:
-        if c["status"] != "pass" or (c.get("tool") or "").startswith(apart) or c.get("tool") in whole or (c.get("tool"), c.get("param")) in changed:
+        if c["status"] != "pass" or i not in b and c.get("unit") in torn or (c.get("tool") or "").startswith(apart) or c.get("tool") in whole or (c.get("tool"), c.get("param")) in changed:
             return False
         return i not in b or b[i]["status"] == "skip" and b[i]["cause"] not in IDLE
     vanished = [{k: c.get(k) for k in ("id", "title", "tool", "table")} | {"what": "не выполнилась" if i not in b else "пропущена"} for i, c in a.items() if gone(i, c)]
@@ -304,6 +311,8 @@ def summary(rep: dict[str, Any], diff: dict[str, Any] | None) -> str:
     lines += [f"Принято намеренно  {i}: {why}" for i, why in verdict["accepted"].items()]
     if rep.get("repeated"):
         lines.append(f"Сервер не успевал ответить и просил повторить вызов: {rep['repeated']}")
+    if rep.get("replanned"):
+        lines.append(f"План пропал вместе с демоном и был построен заново: {rep['replanned']}")
     if rep.get("left"):
         lines.append(f"Демон остановился сам с кодом 0, не подтвердив запись квитанции, и был запущен заново: {rep['left']}")
     flaky = [c["id"] for c in rep["checks"] if c.get("flaky")] + [s["id"] for s in (diff or {}).get("schema", []) if s.get("once")] + (diff or {}).get("fields_once", [])

@@ -169,8 +169,11 @@ def names(lab: Lab, d: Dump, *more: Dump) -> None:
         at = [m.get("at") for m in got]
         lab.add(f"search.names.q.{q.replace(' ', '_')}", f"Поиск имён: «{q}» {args or ''}", want in at and ("kind" not in args or all(m.get("kind") == args["kind"] for m in got)), tool="search", param=next(iter(args), "query"), cause="search-names", table="Имена и синонимы", call=c, expected=want, actual=at[:8])
     lab.add("search.alien.names", "Поиск по имени показывает только узлы из выгрузки", any(asked.values()) and not alien, tool="search", param="corpus", cause="search-alien", table="Имена и синонимы", expected="каждый адрес есть в выгрузке, вид, заголовок и причина верны", actual="\n".join(f"{a} по запросу «{n}»" for a, n in sorted(alien.items())[:12]))
-    lost = [f"{a} по запросу «{q}»" for q, seen in asked.items() if seen for x in (d, *more) for a, k, n in walk(x) if q.lower() in n.lower() and group(a, k) not in deaf and a not in seen]
-    lab.add("search.names.whole", "Поиск по имени показывает все узлы с таким именем", any(asked.values()) and not lost, tool="search", param="corpus", cause="search-names", table="Имена и синонимы", expected="каждый узел, в имени которого есть запрос", actual="\n".join(lost[:20]))
+    def meant(q: str, x: Dump, a: str, n: str) -> bool:
+        """Узел обязан быть в ответе: запрос есть в его имени либо запрос - полное имя его объекта. Части объекта поиск находит по пути."""
+        return q.lower() in n.lower() or any(o.name.lower() == q.lower() and a.startswith(f"{o.address}.") for o in x.objects)
+    lost = [f"{a} по запросу «{q}»" for q, seen in asked.items() if seen for x in (d, *more) for a, k, n in walk(x) if group(a, k) not in deaf and a not in seen and meant(q, x, a, n)]
+    lab.add("search.names.whole", "Поиск по имени показывает все узлы с таким именем и все части объекта с таким именем", any(asked.values()) and not lost, tool="search", param="corpus", cause="search-names", table="Имена и синонимы", expected="каждый узел, в имени или в пути которого есть запрос", actual="\n".join(lost[:20]))
 
 
 def mentions(d: Dump) -> dict[str, set[tuple[str, str]]]:
@@ -247,7 +250,7 @@ def references(lab: Lab, d: Dump, *more: Dump) -> None:
             lab.add(f"search.refs.{name}.{name}", f"Ссылки на {name}: он сам", mine == own, tool="search", param="corpus", cause="refs-own", table="Ссылки", call=c, expected=sorted(f"{at} ({p})" for at, p in own), actual=sorted(f"{at} ({p})" for at, p in mine) if c.ok else "")
         found.extend(got)
         alien.update({json.dumps(m, ensure_ascii=False): name for m in got if (m.get("at"), m.get("property")) not in mine and not fits(name, code, m)})
-        alien.update({f"повтор {x}": name for x, n in Counter(json.dumps(m, ensure_ascii=False, sort_keys=True) for m in got).items() if n > 1})
+        alien.update({f"повтор {x}": name for x, n in Counter(json.dumps([m.get(k) for k in ("at", "area", "property", "line")], ensure_ascii=False) for m in got).items() if n > 1})    # та же ссылка с другим полем - тоже повтор
         for src, rows in want.items():
             lab.add(f"search.refs.{name}.{src}", f"Ссылки на {name}: {src}", rows <= seen, tool="search", param="corpus", cause="refs-lost", table="Ссылки", call=c, expected=sorted(f"{at} ({p})" for at, p in rows), actual=f"coverage {c.data.get('sourceCoverage')}; нет {sorted(f'{at} ({p})' for at, p in rows - seen)}" if c.ok else "")
     with ThreadPoolExecutor(WORKERS) as ex:
@@ -298,7 +301,7 @@ def graph(lab: Lab, d: Dump) -> None:
             lab.add(f"{tid}.{w.split(':')[1]}", f"Кто вызывает {at.split(':')[1]}.{name}: {w.split(':')[1]}", w in got, tool="view", param="at", cause="graph-lost", table="Граф вызовов", call=c, expected=w, actual=sorted(map(str, got)) if c.ok else "")
         if odd := fake.get((at, name), set()) - want:
             lab.add(f"{tid}.local", f"Кто вызывает {at.split(':')[1]}.{name}: параметр с именем модуля - не модуль", c.ok and not got & odd, tool="view", param="at", cause="graph-extra", table="Граф вызовов", call=c, expected=sorted(want), actual=f"лишние: {sorted(got & odd)}" if c.ok else "")
-        extra = got - want - odd
+        extra = [*(got - want - odd), *(f"повтор {x}" for x, n in Counter(str(i.get("at")) for i in items).items() if n > 1)]
         lab.add(f"{tid}.extra", f"Кто вызывает {at.split(':')[1]}.{name}: лишних нет", c.ok and not extra, tool="view", param="at", cause="graph-extra", table="Граф вызовов", call=c, expected=sorted(want), actual=f"лишние: {sorted(map(str, extra))}" if c.ok else "")
     with ThreadPoolExecutor(WORKERS) as ex:
         list(ex.map(lambda e: lab.safe(f"graph.{e[0]}", one, e), edges.items()))

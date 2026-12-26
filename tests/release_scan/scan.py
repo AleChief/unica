@@ -8,7 +8,8 @@
   python scan.py --quick                           только чтение, поиск и проверка, без записи
 
 Код возврата: 0 - ничего не отвалилось, 1 - отвалилось, 2 - сервер или команда упали, зависли либо не запустились,
-3 - ничего не отвалилось, но проверено не всё (прошлый выпуск не скачался, его отчёт неполный, нет движка, не прошла самопроверка), 4 - сбой сканера или неверные ключи.
+3 - ничего не отвалилось, но проверено не всё (прошлый выпуск не скачался, его отчёт неполный, нет движка, не прошла самопроверка,
+вызов сорвался из-за самого прогона), 4 - сбой сканера или неверные ключи.
 """
 
 from __future__ import annotations
@@ -69,7 +70,7 @@ def scan(plugin: release.Plugin, source: Path | None, version: str, keep: bool, 
 
     def done() -> dict:
         apart = [] if plugin.runner else ["run "]    # без v8-runner словарь операций запуска короче
-        return report.build(lab, static, version, time.monotonic() - started, quick=quick, scanner=edition(), apart=apart, lacks=plugin.lacks, repeated=lab.repeated, left=lab.left)
+        return report.build(lab, static, version, time.monotonic() - started, quick=quick, scanner=edition(), apart=apart, lacks=plugin.lacks, repeated=lab.repeated, left=lab.left, replanned=lab.replanned)
 
     def ready(ok: bool, actual: str = "") -> None:
         lab.add("server.start", "Сервер запускается", ok, tool="view", area="contract", sev="crit", cause="server-down", expected="ответ на initialize и список инструментов", actual=actual)
@@ -138,7 +139,7 @@ def by_version(version: str, args: argparse.Namespace) -> dict:
     plugin, source = release.get(version, args.cache), release.source(version, args.cache)
     started = time.monotonic()
     rep = scan(plugin, source, version, args.keep, args.quick)
-    if report.cut(rep) and time.monotonic() - started < LIMIT / 4:    # сбой бывает разовым; зависшую версию второй раз не ждём
+    if (report.cut(rep) or report.halted(rep)) and time.monotonic() - started < LIMIT / 4:    # сбой бывает разовым; зависшую версию второй раз не ждём
         rep = scan(plugin, source, version, args.keep, args.quick)
     save(rep, None, args.out / version)
     return rep
@@ -240,12 +241,12 @@ def main() -> int:
     diff = report.compare(rep, base) if base else None
     down, broken = stops(rep, base, diff, accept)
     whole = True
-    if down or broken or report.cut(rep):
-        print(f"Не прошло то, что проходило раньше: {len(down) + len(broken)}." if down or broken else f"Проверено не всё: {'; '.join(report.cut(rep))}.", "Проверяю ещё раз, чтобы отсеять случайность.", flush=True)
+    if down or broken or report.cut(rep) or report.halted(rep):
+        print(f"Не прошло то, что проходило раньше: {len(down) + len(broken)}." if down or broken else f"Проверено не всё: {'; '.join(report.cut(rep) or report.halted(rep)[:12])}.", "Проверяю ещё раз, чтобы отсеять случайность.", flush=True)
         again = scan(plugin, source, version, args.keep, args.quick)
         down_again, broken_again = stops(again, base, report.compare(again, base) if base else None, accept)
         # Хватает одного полного прогона без сбоев. До слияния: дальше статусы меняются.
-        whole = any(not (b or report.cut(r) or report.blocked(r)) for r, b in ((rep, broken), (again, broken_again)))
+        whole = any(not (b or report.cut(r) or report.halted(r) or report.blocked(r)) for r, b in ((rep, broken), (again, broken_again)))
         if down and not down_again:
             rep, again = again, rep    # показываем прогон, который дошёл до конца
         if down or down_again:
@@ -259,6 +260,9 @@ def main() -> int:
         gaps.append(f"Рядом с ядром нет движка, не выполнено проверок: {n}")
     if not plugin.runner:
         gaps.append("Рядом с ядром нет v8-runner, операции запуска не проверены")
+    for r, whose in ((rep, "Вызов сорвался из-за самого прогона"), (base or {"checks": []}, "То же в прошлой версии, новую поломку там не заметить. Прогнать её заново - ключ --fresh")):
+        if cut := report.halted(r):
+            gaps.append(f"{whose}. Без проверки: {len(cut)}. {', '.join(cut[:12])}" + (" …" if len(cut) > 12 else ""))
     if base and report.cut(base):
         gaps.append(f"Отчёт прошлой версии {base['version']} неполный, сравнению с ним верить нельзя. Не прошло: {'; '.join(report.cut(base))}")
     if not whole and (once := report.shaky(rep)):

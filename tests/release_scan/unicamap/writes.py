@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import re
 from collections import Counter
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, NamedTuple
 
@@ -35,6 +37,7 @@ class S(NamedTuple):
     refuse: str = ""               # операция обязана отказать; в тексте отказа - это слово
     may: str = ""                  # отказать операция тоже вправе, если назовёт это место
     also: str = ""                 # что ещё в файлах операция меняет по праву
+    told: list[str] = []           # все адреса в changed, когда по файлам их не вывести: операция трогает объект и его часть
 
 
 def it(at: str, op: str, *items: dict) -> Op:
@@ -90,8 +93,9 @@ SCEN: list[S] = [
     S("command.add", "Команда справочника", [it(CAT, "command.add", {"name": "Печать", "synonym": RU})], [r"<Name>Печать</Name>"], undo=[rm(f"{CAT}.Command.Печать", "command.remove")], see=f"{CAT}.Command.Печать"),
     S("command.add", "Команда формы", [it(FORM, "command.add", {"name": "Пересчитать"})], [r'<Command name="Пересчитать"'], see=f"{FORM}.Command.Пересчитать"),
     S("command.set", "Синоним команды", [va(f"{CAT}.Command.ОткрытьДосье", "command.set", synonym=RU)], [r"Проверка"]),
-    S("command.set", "Переименование команды с модулем", [va(f"{CAT}.Command.ОткрытьДосье", "command.set", newName="Досье")], [r"<Name>Досье</Name>"], undo=[va(f"{CAT}.Command.Досье", "command.set", newName="ОткрытьДосье")], see=f"{CAT}.Command.Досье.Module.Command.Method"),
-    S("command.remove", "Команда вместе с модулем", [rm(f"{CAT}.Command.ОткрытьДосье", "command.remove")], no=[r"<Name>ОткрытьДосье</Name>"], gone=f"{CAT}.Command.ОткрытьДосье"),
+    S("command.set", "Переименование команды с модулем", [va(f"{CAT}.Command.ОткрытьДосье", "command.set", newName="Досье")], [r"<Name>Досье</Name>"], undo=[va(f"{CAT}.Command.Досье", "command.set", newName="ОткрытьДосье")], see=f"{CAT}.Command.Досье.Module.Command.Method",
+      told=[CAT, f"{CAT}.Command.ОткрытьДосье.Module.Command", f"{CAT}.Command.Досье.Module.Command"]),
+    S("command.remove", "Команда вместе с модулем", [rm(f"{CAT}.Command.ОткрытьДосье", "command.remove")], no=[r"<Name>ОткрытьДосье</Name>"], gone=f"{CAT}.Command.ОткрытьДосье", told=[CAT, f"{CAT}.Command.ОткрытьДосье.Module.Command"]),
     S("predefinedItem.add", "Предопределённый элемент", [it(CAT, "predefinedItem.add", {"id": UUID, "name": "Поставщик", "code": "000000009", "description": "Поставщик"})], [rf'id="{UUID}"', r"<Name>Поставщик</Name>"], undo=[rm(f"{CAT}.PredefinedItem.Поставщик", "predefinedItem.remove")], see=f"{CAT}.PredefinedItem.Поставщик"),
     S("predefinedItem.add", "Первый предопределённый у справочника без них", [it("Catalog.Склады", "predefinedItem.add", {"id": UUID, "name": "Основной", "description": "Основной склад"})], [r"<Name>Основной</Name>"], undo=[rm("Catalog.Склады.PredefinedItem.Основной", "predefinedItem.remove")], see="Catalog.Склады.PredefinedItem.Основной"),
     S("predefinedItem.set", "Наименование предопределённого", [va(f"{CAT}.PredefinedItem.Служебный", "predefinedItem.set", description="Другое")], [r"<Description>Другое</Description>"]),
@@ -149,7 +153,7 @@ SCEN: list[S] = [
     S("item.remove", "Таблица с вложенными элементами", [rm(f"{FORM}.Item.Товары", "item.remove")], no=[r'<Table name="Товары"', r'name="ТоварыНоменклатура"'], gone=f"{FORM}.Item.Товары"),
     S("event.bind", "Обработчик события формы", [va(f"{FORM}.Event.OnClose", "event.bind", handler="ПриЗакрытии")], [r'<Event name="OnClose"[^>]*>ПриЗакрытии</Event>']),
     S("event.implement", "Обработчик события документа", [rm("Document.Черновик.Module.Object.Event.BeforeWrite", "event.implement")], [r"Процедура ПередЗаписью\(Отказ"]),
-    S("event.implement", "Обработчик события элемента формы", [rm(f"{FORM}.Item.Срочный.Event.OnChange", "event.implement")], [r"Процедура СрочныйПриИзменении\(Элемент\)", r'<Event name="OnChange"[^>]*>СрочныйПриИзменении</Event>']),
+    S("event.implement", "Обработчик события элемента формы", [rm(f"{FORM}.Item.Срочный.Event.OnChange", "event.implement")], [r"Процедура СрочныйПриИзменении\(Элемент\)", r'<Event name="OnChange"[^>]*>СрочныйПриИзменении</Event>'], told=[FORM, f"{FORM}.Module.Form"]),
     # код
     S("code.insert", "Метод в конец модуля", [("CommonModule.Цены", "code.insert", {"text": "Процедура Новая() Экспорт\nКонецПроцедуры\n"})], [r"Процедура Новая\(\) Экспорт\r?\nКонецПроцедуры"], see="CommonModule.Цены.Method.Новая"),
     S("code.insert", "Метод после другого метода", [("CommonModule.Цены.Method.Курс", "code.insert", {"text": "Процедура Новая() Экспорт\nКонецПроцедуры\n", "position": "after"})], [r"Функция Курс.*КонецФункции.*Процедура Новая"], see="CommonModule.Цены.Method.Новая"),
@@ -195,8 +199,8 @@ SCEN: list[S] = [
     S("function.add", "Функция внешнего источника", [it("ExternalDataSource.СтараяБаза", "function.add", {"name": "Итог", "returnValue": True, "type": NUM, "expressionInDataSource": "dbo.Total(&1)"})], [r"Итог"]),
 ]
 EXT: list[S] = [
-    S("object.borrow", "Заимствование справочника", [("Configuration", "object.borrow", {"from": "main:Catalog.Склады"})], [r"<Catalog>Склады</Catalog>", r"<ObjectBelonging>Adopted</ObjectBelonging>"], see="Catalog.Склады"),
-    S("object.borrow", "Заимствование формы", [("Configuration", "object.borrow", {"from": f"main:{CAT}.Form.ФормаЭлемента"})], [r"<Form>ФормаЭлемента</Form>", r"BaseForm"], see=f"{CAT}.Form.ФормаЭлемента"),
+    S("object.borrow", "Заимствование справочника", [("Configuration", "object.borrow", {"from": "main:Catalog.Склады"})], [r"<Catalog>Склады</Catalog>", r"<ObjectBelonging>Adopted</ObjectBelonging>"], see="Catalog.Склады", told=["Configuration", "Catalog.Склады"]),
+    S("object.borrow", "Заимствование формы", [("Configuration", "object.borrow", {"from": f"main:{CAT}.Form.ФормаЭлемента"})], [r"<Form>ФормаЭлемента</Form>", r"BaseForm"], see=f"{CAT}.Form.ФормаЭлемента", told=["Configuration", CAT, f"{CAT}.Form.ФормаЭлемента"]),
     S("object.create", "Собственный справочник расширения", [va("Configuration", "object.create", kind="Catalog", name="др_Настройки")], [r"<Catalog>др_Настройки</Catalog>"], undo=[rm("Catalog.др_Настройки", "object.remove")], see="Catalog.др_Настройки"),
     S("attribute.add", "Реквизит заимствованного документа", [it(DOC, "attribute.add", {"name": "др_Источник", "type": STR})], [r"<Name>др_Источник</Name>"], undo=[rm(f"{DOC}.Attribute.др_Источник", "attribute.remove")]),
     S("code.insert", "Метод в модуль расширения", [("CommonModule.др_Цены", "code.insert", {"text": "Процедура др_Новая() Экспорт\nКонецПроцедуры\n"})], [r"Процедура др_Новая"]),
@@ -258,16 +262,16 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
     if not lab.add(cid, f"{title} - план принят", c.ok and bool(token), sev="crit", cause="op-refused", call=c, expected="план с executionToken", **kw):
         return
     lab.add(f"{cid}.plan", f"{title} - план ничего не пишет", current(b) == {}, sev="crit", cause="plan-writes", call=c, expected="файлы не тронуты", actual=str(sorted(current(b))[:5]), **kw)
-    d = lab.call("diff", {"executionToken": token}, b.server)
-    x = b.run(lab, token)
+    d, chunks = b.diff(lab, token)
+    x = b.run(lab, b.token)    # план мог смениться
     if not lab.add(f"{cid}.exec", f"{title} - исполнено", x.ok, sev="crit", cause="exec-refused", call=x, expected="ok: true", **kw):
         return
     now = current(b)
-    seen = [ch.get("path") for ch in d.data.get("chunks") or []]
+    rest = torn(chunks, {p[len(root):]: b.was.get(p) for p in now}, {p[len(root):]: v for p, v in now.items()})
     files = {p[len(root):] for p in b.was.keys() | now.keys() if p.startswith(root)}    # что было до записи или появилось после неё
-    lab.add(f"{cid}.diff", f"{title} - diff плана назвал изменённые файлы", d.ok and covered(seen, set() if d.r.get("cursor") else {p[len(root):] for p in now}, files), tool="diff", param="executionToken", area="answer", cause="diff-incomplete", call=d, expected=sorted(p[len(root):] for p in now), actual=sorted({*map(str, seen)}))
-    told, quiet, alien = named([str(z.get("at", "")) for z in x.r.get("changed") or []], set_, {p[len(root):] for p in now}, files)
-    lab.add(f"{cid}.told", f"{title} - changed называет каждый изменённый объект", not quiet and not alien, cause="changed-incomplete", call=x, expected=sorted(now), actual=f"changed: {told}; молча изменены: {quiet}" + (f"; таких объектов нет: {alien}" if alien else ""), **kw)
+    lab.add(f"{cid}.diff", f"{title} - diff плана верен: те же файлы и те же строки", d.ok and not rest, tool="diff", param="executionToken", area="answer", cause="diff-incomplete", call=d, expected=sorted(p[len(root):] for p in now), actual="\n".join(rest[:12]) if d.ok else "")
+    told, quiet, alien = named([str(z.get("at", "")) for z in x.r.get("changed") or []], set_, {p[len(root):] for p in now}, files, s.told)
+    lab.add(f"{cid}.told", f"{title} - changed называет каждый изменённый объект", not quiet and not alien, cause="changed-incomplete", call=x, expected=sorted(now), actual=f"changed: {told}; молча изменены: {quiet}" + (f"; чужие или повторные: {alien}" if alien else ""), **kw)
     text = "\n".join((v or b"").decode("utf-8", "replace") for v in now.values())
     bad = [f"нет: {p}" for p in s.has if not re.search(p, text, re.S)] + [f"осталось: {p}" for p in s.no if re.search(p, text, re.S)]
     lab.add(f"{cid}.xml", f"{title} - результат в файлах", not bad and bool(now or s.undo == []), sev="crit", cause="write-wrong", call=x, expected=s.has + [f"без {n}" for n in s.no], actual="\n".join(bad) + f"\nизменены: {sorted(now)}", **kw)
@@ -367,18 +371,42 @@ def owner(path: str) -> str:
     return f"{back[p[0]]}.{p[1].removesuffix('.xml')}" if len(p) > 1 and p[0] in back else ""
 
 
-def covered(seen: list[Any], now: set[str], files: set[str]) -> bool:
-    """Diff плана назвал каждый изменённый файл, и ни одной строки без файла."""
-    return now <= set(seen) <= files
+def torn(chunks: list[Any], was: dict[str, bytes | None], now: dict[str, bytes | None]) -> list[str]:
+    """Чем diff плана расходится с файлами до и после записи. Файл показан куском подряд, а всё вне куска обязано совпадать."""
+    said: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    out = []
+    try:
+        for c in chunks:
+            said.setdefault((c["path"], c["side"]), []).append(c)
+        for p in sorted(was.keys() | now.keys()):
+            ends = []
+            for side, data in (("before", was.get(p)), ("after", now.get(p))):
+                rows, there, data = said.pop((p, side), []), data is not None, data or b""
+                lo = at = rows[0]["rangeStart"] if rows else 0
+                for c in rows:
+                    text = base64.b64decode(c["content"]) if c["encoding"] == "base64" else c["content"].encode()
+                    if (c["startByte"], c["endByte"]) != (at, at + len(text)) or data[at:at + len(text)] != text:
+                        out.append(f"{p} {side}: байты {c['startByte']}-{c['endByte']} не те, что в файле")
+                    at += len(text)
+                if {(c["present"], c["totalBytes"], c["rangeStart"], c["rangeEnd"]) for c in rows} != {(there, len(data), lo, at)}:
+                    out.append(f"{p} {side}: показано до байта {at}, в файле {len(data)}" if rows else f"{p} {side}: не показано")
+                ends += [data[:lo], data[at:]]
+            if ends[:2] != ends[2:]:
+                out.append(f"{p}: отличие вне показанного")
+    except (AttributeError, KeyError, TypeError, ValueError) as e:
+        return [f"кусок не той формы: {type(e).__name__}: {e}"]
+    return out + [f"{p} {side}: файл не изменён" for p, side in said]
 
 
-def named(told: list[str], set_: str, now: set[str], files: set[str]) -> tuple[list[str], list[str], list[str]]:
-    """Что назвал ответ: (все адреса, изменённые файлы без адреса, адреса несуществующих объектов)."""
+def named(told: list[str], set_: str, now: set[str], files: set[str], exact: Iterable[str] = ()) -> tuple[list[str], list[str], list[str]]:
+    """Что назвал ответ: (все адреса, изменённые файлы без адреса, адреса несуществующих объектов, повторы и расхождения с точным списком)."""
     under = lambda z, o: z == o or z.startswith(o + ".")  # noqa: E731
     own = {p: f"{set_}:{o}" for p in files if (o := owner(p))}
     whole = f"{set_}:Configuration"
-    quiet = [p for p in now if p in own and not any(under(z, own[p]) or z == whole for z in told)]
-    return sorted(set(told)), sorted(quiet), sorted({z for z in told if z != whole and not (re.fullmatch(r"[\w-]+:\w+(\.\w+)+", z) and any(under(z, o) for o in own.values()))})
+    quiet = [p for p in now if p in own and not any(under(z, own[p]) and (".Module." not in z or p.endswith(".bsl")) for z in told)]    # адрес модуля описателя не называет
+    known = lambda z: z == whole or re.fullmatch(r"[\w-]+:\w+(\.\w+)+", z) and any(under(z, o) for o in own.values())  # noqa: E731
+    want = [f"{set_}:{z}" for z in exact] or told
+    return sorted(set(told)), sorted({*quiet, *want} - {*told}), sorted({z for n, z in enumerate(told) if not known(z) or z in told[:n] or z not in want})
 
 
 def current(b: Bench) -> dict[str, bytes | None]:

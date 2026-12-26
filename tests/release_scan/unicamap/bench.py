@@ -6,6 +6,7 @@ import queue
 import re
 import xml.etree.ElementTree as ET
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,11 @@ from .server import lay, restore, snapshot
 from .truth import methods
 
 
+def lost(c: Call) -> bool:
+    """Сервер не узнал токен: планы живут в памяти демона, а новый демон прежних не знает и просит построить план заново."""
+    return not c.ok and "executionToken is unavailable" in str(c.r.get("summary"))
+
+
 class Bench:
     def __init__(self, lab: Lab, plugin: Plugin, box: Path, n: int):
         self.ws = lay(box / f"b{n}")
@@ -22,11 +28,33 @@ class Bench:
         self.was = snapshot(self.ws)
 
     def plan(self, lab: Lab, at: str, ops: dict | list, keep: str = "") -> tuple[Call, str]:
+        self.asked = at, ops
         c = lab.call("apply", {"at": at, "ops": [ops] if isinstance(ops, dict) else ops}, self.server, keep)
-        return c, c.data.get("executionToken") or ""
+        self.token = c.data.get("executionToken") or ""
+        return c, self.token
 
-    def run(self, lab: Lab, token: str) -> Call:
-        return lab.call("apply", {"executionToken": token}, self.server)
+    def spend(self, lab: Lab, token: str, use: Callable[[str], tuple[Call, list[Any]]]) -> tuple[Call, list[Any]]:
+        """Вызов по токену. Пропавший план строится заново один раз: токен, которого сервер не узнаёт и сразу после плана, - уже ошибка программы."""
+        out = use(token)
+        if not lost(out[0]):
+            return out
+        self.server.watch()    # чем кончил прежний демон, видно только пока за ним следят
+        with lab.lock:
+            lab.replanned += 1
+        p, token = self.plan(lab, *self.asked)
+        if not token:    # тот же план был принят: прежний демон мог успеть записать файлы
+            p.r["_halted"] = lab.here.halted = True
+            return p, []
+        return use(token)
+
+    def run(self, lab: Lab, token: str, again: bool = True) -> Call:
+        """Исполнить план. again=False - токен уже исполнен, новый план был бы другим вопросом."""
+        use = lambda t: (lab.call("apply", {"executionToken": t}, self.server), [])  # noqa: E731
+        return (self.spend(lab, token, use) if again else use(token))[0]
+
+    def diff(self, lab: Lab, token: str) -> tuple[Call, list[Any]]:
+        """Diff плана до исполнения, все страницы."""
+        return self.spend(lab, token, lambda t: lab.pages("diff", {"executionToken": t}, "chunks", self.server))
 
     def back(self) -> dict[str, bytes | None]:
         return restore(self.ws, self.was)

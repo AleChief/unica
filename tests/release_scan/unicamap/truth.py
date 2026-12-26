@@ -58,6 +58,27 @@ def types(e: ET.Element | None) -> list[str]:
     return [re.sub(r"^d\d+p\d+:", "cfg:", (k.text or "").strip()) for k in (e if e is not None else []) if tag(k) in ("Type", "TypeSet")]
 
 
+def limits(e: ET.Element | None) -> list[tuple[str, str]]:
+    """Уточнения типа: длина, точность, знак, части даты - каждое своим именем из XML."""
+    return [(tag(x), (x.text or "").strip().lower()) for q in (e if e is not None else []) if tag(q).endswith("Qualifiers") for x in q]
+
+
+def handlers(root: ET.Element, at: str) -> dict[str, list[tuple[str, str, str]]]:
+    """Метод модуля формы → где он назначен в Form.xml: чьё событие, адрес формы, элемента или команды, имя события."""
+    out: dict[str, list[tuple[str, str, str]]] = {}
+
+    def go(e: ET.Element, up: str, whose: str) -> None:
+        for k in e:
+            if tag(k) == "Event":
+                out.setdefault((k.text or "").strip().lower(), []).append((whose, f"{at}.Item.{up}" if up else at, k.get("name") or ""))
+            elif tag(k) == "Action" and up:
+                out.setdefault((k.text or "").strip().lower(), []).append(("command", f"{at}.Command.{up}", "Execute"))
+            else:
+                go(k, k.get("name") or up, whose if k.get("name") is None else "formTable" if tag(k) == "Table" else "item")
+    go(root, "", "form")
+    return out
+
+
 class Node:
     """Объект или его часть: вид, имя, свойства, вложенные части."""
 

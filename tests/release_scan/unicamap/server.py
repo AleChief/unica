@@ -210,17 +210,23 @@ def unheard(r: dict[str, Any]) -> bool:
     return busy(r) or (r.get("_rpc") or {}).get("code") == 0
 
 
+def halted(r: dict[str, Any]) -> bool:
+    """Вызов сорвался из-за самого прогона: машина занята, задание не уложилось в срок сканера или пропало вместе с демоном, который остановился по правилам.
+    О программе он не говорит ничего."""
+    return busy(r) or bool(r.get("_halted"))
+
+
 def starved(text: str) -> bool:
     """Демон не уложился в свой срок: не поднялся вовремя либо остановился сам, не успев записать состояние на диск."""
     return bool(re.search(r"may be repeated as is|did not (answer|become ready) (in time|within)|exited before readiness|startup deadline expired|submission rejected: (store_|overloaded)", text))
 
 
-def working(r: dict[str, Any]) -> str:
-    """Номер задания, которое ещё не закончено; пусто - ответ окончательный."""
+def working(r: dict[str, Any], *also: str) -> str:
+    """Номер задания, которое ещё не закончено или находится в состоянии из also; пусто - ответ окончательный."""
     data = r.get("data")
     task = data.get("task") if isinstance(data, dict) else None
     if isinstance(task, dict) and task.get("status"):
-        return str(task.get("taskId") or "") if task["status"] in ("queued", "submitted", "working") else ""
+        return str(task.get("taskId") or "") if task["status"] in ("queued", "submitted", "working", *also) else ""
     if "still working" not in f"{r.get('summary')} {str(r.get('_text'))[:200]}":
         return ""
     found = re.search(r'"taskId"\s*:\s*"([\w-]+)"', json.dumps(r.get("next"), ensure_ascii=False) + str(r.get("_text")))
@@ -228,6 +234,7 @@ def working(r: dict[str, Any]) -> str:
 
 
 PAUSE, BUSY = 1, 60    # секунд между повторами вызова, о которых просит сам сервер, и на все повторы
+CANCEL = 30    # секунд, чтобы отменённое задание остановилось
 
 
 class Server:
@@ -255,6 +262,8 @@ class Server:
         self.exits: dict[int, Exit] = {}    # и чем они кончили
         self.lost: list[str] = []    # демоны, которые упали
         self.left = 0    # сколько демонов остановилось самих по своим правилам
+        self.gone: dict[int, float] = {}    # когда замечено, что демона больше нет
+        self.watching = threading.Lock()
         self.repeated = 0    # сколько раз сервер просил повторить вызов
         self.starved: set[int] = set()    # живые демоны, при которых не хватило времени: такого сервер снимает, иногда и не сразу
         self.p = subprocess.Popen(argv or plugin.command, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log)
@@ -327,7 +336,7 @@ class Server:
             return {"error": {"code": 0, "message": f"нет ответа за {limit:.0f} с"}, "silent": True}
 
     def tool(self, name: str, args: dict[str, Any], timeout: float = 90) -> dict[str, Any]:
-        """Ответ инструмента: structuredContent, текст блоков в «_text», признак isError в «_bad»."""
+        """Ответ инструмента: structuredContent, текст блоков в «_text», признак isError в «_bad», «_both» - есть structuredContent, и текст его только повторяет."""
         r = self.rpc("tools/call", {"name": f"unica.{name}", "arguments": args}, timeout)
         if "error" in r:
             return {"ok": False, "summary": r["error"].get("message", ""), "_rpc": r["error"], "_bad": True}
@@ -335,13 +344,14 @@ class Server:
         self.answers += 1
         text = "\n".join(b.get("text", "") for b in r.get("content") or [])
         out = r.get("structuredContent")
+        both = out is not None
         if out is None and text:
             head = text.split("\n", 1)[0]
             try:
                 out = json.loads(head)
             except ValueError:
                 out = {"ok": not r.get("isError")}
-        return dict(out or {}, _text=text, _bad=bool(r.get("isError")))
+        return dict(out or {}, _text=text, _bad=bool(r.get("isError")), _both=both)
 
     def ask(self, name: str, args: dict[str, Any], timeout: float = 90) -> dict[str, Any]:
         """То же, но если занятый сервер сам просит повторить вызов, повторить его."""
@@ -354,15 +364,38 @@ class Server:
         return r
 
     def call(self, name: str, args: dict[str, Any], timeout: float = 90) -> dict[str, Any]:
-        """То же, но если работа ушла в фон, дождаться её итога: «Task is still working» приходит с ok: true."""
+        """То же, но если работа ушла в фон, дождаться её итога: «Task is still working» приходит с ok: true.
+
+        Задание могло закончиться, пока уходило в фон: тогда приходит «Task completed» без итога, и за ним надо сходить один раз."""
+        begun = time.monotonic()
         r, end = self.ask(name, args, timeout), time.monotonic() + timeout
         if name in ("task.get", "task.cancel"):    # спрашивают о самом задании
             return r
+        if name != "task.result" and (task := working(r, "completed")):
+            r = self.ask("task.result", {"taskId": task, "waitMs": 2000}, timeout)
         while task := working(r):
             if time.monotonic() > end:
-                return {"ok": False, "summary": f"задание не закончено за {timeout:.0f} с", "_rpc": {"code": 0}, "_bad": True}
+                r = self.drop(task, timeout)
+                break
             time.sleep(0.05)
             r = self.ask("task.result", {"taskId": task, "waitMs": 2000}, timeout)
+        return {**r, "_halted": True} if self.orphaned(r, begun) else r
+
+    def orphaned(self, r: dict[str, Any], begun: float) -> bool:
+        """Отказало само задание, а за время вызова демон остановился с кодом 0: новый демон чужие задания не продолжает."""
+        if r.get("ok") or not any(isinstance(d, dict) and str(d.get("code")).startswith("task_") for d in r.get("diagnostics") or []):
+            return False
+        self.watch()
+        return any(at >= begun and self.exits[p].code() == 0 for p, at in list(self.gone.items()))
+
+    def drop(self, task: str, timeout: float) -> dict[str, Any]:
+        """Срок вышел: отменить задание и дождаться его конца, иначе оно допишет файлы уже в следующую проверку. Успело закончиться само - это его итог."""
+        self.ask("task.cancel", {"taskId": task}, CANCEL)
+        end = time.monotonic() + CANCEL
+        while (left := working(r := self.ask("task.result", {"taskId": task, "waitMs": 2000}, CANCEL))) and time.monotonic() < end:
+            time.sleep(0.05)
+        if left or "cancelled" in json.dumps(r.get("diagnostics")):
+            return {"ok": False, "summary": f"задание не закончено за {timeout:.0f} с", "_rpc": {"code": 0}, "_bad": True, "_halted": True}
         return r
 
     def alive(self) -> bool:
@@ -379,14 +412,17 @@ class Server:
         только тот, при котором уже приходили ответы и сервер не жаловался на нехватку времени.
         Не падение и выход с кодом 0: не сумев подтвердить запись квитанции, демон по правилу unica INV.APP.DAEMON-STORE-FAIL-STOP
         останавливается сам, и сервер поднимает нового. У паники, исключения и снятого процесса код другой."""
-        now, settled = daemons(self.home), {p for p, n in self.daemons.items() if n < 0}
-        for p in now.keys() - self.exits.keys():
-            self.exits[p] = Exit(p)
-        for p in sorted(settled - now.keys() - self.starved):
-            code = self.exits[p].code()
-            self.left += code == 0
-            self.lost += [] if code == 0 else [f"демон {p} завершился сам, код {'неизвестен' if code is None else code}"]
-        self.daemons = {p: -1 if p in settled or self.answers > self.daemons.get(p, self.answers) else self.answers for p in now}
+        with self.watching:
+            now, settled = daemons(self.home), {p for p, n in self.daemons.items() if n < 0}
+            for p in now.keys() - self.exits.keys():
+                self.exits[p] = Exit(p)
+            for p in self.exits.keys() - now.keys():
+                self.gone.setdefault(p, time.monotonic())
+            for p in sorted(settled - now.keys() - self.starved):
+                code = self.exits[p].code()
+                self.left += code == 0
+                self.lost += [] if code == 0 else [f"демон {p} завершился сам, код {'неизвестен' if code is None else code}"]
+            self.daemons = {p: -1 if p in settled or self.answers > self.daemons.get(p, self.answers) else self.answers for p in now}
 
     def close(self) -> int | None:
         """Закрыть ввод, дождаться выхода и остановить своего демона. None - не вышел сам."""

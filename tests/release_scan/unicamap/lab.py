@@ -10,12 +10,13 @@ import re
 import threading
 import time
 import traceback
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from .release import ENGINES, Plugin
-from .server import Down, Server, crashed, panics, starved, unheard
+from .server import Down, Server, crashed, halted, panics, starved, unheard
 from .units import table_of
 
 AREAS = {"tool": "Инструмент", "param": "Параметр", "answer": "Формирование ответа", "write": "Запись", "index": "Индекс", "contract": "Протокол", "source": "Самопроверка"}
@@ -45,7 +46,7 @@ def show(r: dict[str, Any], limit: int = 1500) -> str:
     if r.get("ok") is False:
         v = {"ok": False, "summary": r.get("summary"), "diagnostics": [{k: d.get(k) for k in ("code", "outcome", "detailCode") if d.get(k)} for d in r.get("diagnostics") or []]}
     text = json.dumps(v, ensure_ascii=False)
-    if r.get("ok") and "structuredContent" not in r and r.get("_text") and "\n" in r["_text"]:
+    if r.get("ok") and not r.get("_both") and r.get("_text") and "\n" in r["_text"]:
         text = r["_text"]
     return norm(text)[:limit]
 
@@ -83,7 +84,9 @@ def shape(r: dict[str, Any]) -> set[str] | None:
     """Из чего состоит удачный ответ. None - ответа нет или это отказ."""
     if not r.get("ok"):
         return None
-    return fields({k: v for k, v in r.items() if not k.startswith("_")}) | ({"текст"} if (r.get("_text") or "").strip() else set())
+    # рядом со structuredContent текст повторяет summary и есть не всегда: его получает итог, за которым пришлось идти в task.result
+    own = (r.get("_text") or "").strip() and not r.get("_both")
+    return fields({k: v for k, v in r.items() if not k.startswith("_")}) | ({"текст"} if own else set())
 
 
 def passed(args: dict[str, Any]) -> list[tuple[str, Any]]:
@@ -128,9 +131,23 @@ def misnamed(tool: str, args: dict[str, Any], d: dict[str, Any]) -> str:
     kind = p[-1] if len(p) % 2 else p[-2]
     if d.get("at") != at or d.get("kind") not in (kind, KINDS.get(kind, kind)):
         return f"{at}: в ответе {d.get('at')} ({d.get('kind')})"
+    seen, asked = (d.get("props") or {}).get("lines"), re.fullmatch(r"#L(\d+)-L(\d+)", m[2] or "")
+    if asked and isinstance(seen, dict) and [seen.get("from"), seen.get("to")] != [int(x) for x in asked.groups()]:
+        return f"{at}: строки {seen.get('from')}-{seen.get('to')}"
+    if twice := [x for x, n in Counter(str(o.get("op")) for o in d.get("can") or []).items() if n > 1]:
+        return f"{at}: в can повторены {twice}"
     if ("total" in d or kind == "Body") and d.get("title") not in (kind, kind + "s"):
         return f"{at}: заголовок {d.get('title')!r}"
     return "" if d.get("offset", 0) == 0 or {"offset", "from", "cursor"} & args.keys() else f"{at}: первая страница с offset {d['offset']}"
+
+
+def miscounted(args: dict[str, Any], r: dict[str, Any]) -> str:
+    """Чем числа удачного ответа apply расходятся с его строками и с вызовом. У «Task completed» чисел нет."""
+    d, rows = Call("apply", args, r).data, [x.get("at") if isinstance(x, dict) else x for x in r.get("changed") or []]
+    out = [f"effects {d['effects']}, а в changed строк {len(rows)}"] if d.get("effects", len(rows)) != len(rows) else []
+    out += [f"operationCount {d['operationCount']}, а операций {len(args['ops'])}"] if "ops" in args and d.get("operationCount", len(args["ops"])) != len(args["ops"]) else []
+    out += [f"changed называет {x} {n} раза" for x, n in Counter(map(str, rows)).items() if n > 1]
+    return f"{json.dumps(args, ensure_ascii=False)[:160]}: {'; '.join(out)}" if out else ""
 
 
 def label(tool: str, args: dict[str, Any]) -> str:
@@ -139,13 +156,19 @@ def label(tool: str, args: dict[str, Any]) -> str:
     return text if len(text) <= 100 else f"{text[:80]}… {hashlib.sha256(text.encode()).hexdigest()[:8]}"
 
 
+class Here(threading.local):
+    """Что сейчас проверяет поток и сорвался ли при этом вызов."""
+    unit, halted = "", False
+
+
 class Lab:
     def __init__(self, known: list[dict[str, Any]]):
+        self.here = Here()
         self.s: Server = None    # основной сервер, его выгрузку никто не меняет
         self.known, self.checks, self.count, self.snap, self.lock = known, [], 0, {}, threading.Lock()
         self.schema: dict[str, dict[str, Any]] = {}
         self.hints: list[tuple[str, dict, str]] = []
-        self.heads: dict[str, str] = {}    # спрошенный адрес → чем заголовок ответа с ним расходится
+        self.heads: dict[str, str] = {}    # вызов → чем заголовок и числа ответа расходятся с вопросом и строками
         self.next_keys: dict[str, str] = {}
         self.shapes: dict[str, tuple[str, set[str] | None]] = {}    # вызов → инструмент и состав ответа
         self.took: dict[str, dict[str, set[str]]] = {}    # инструмент или операция → параметр → строки, принятые в удачных вызовах
@@ -160,6 +183,7 @@ class Lab:
         self.junk: list[str] = []
         self.repeated = 0
         self.left = 0    # демоны, которые остановились сами по правилам unica
+        self.replanned = 0    # планы, которые пропали вместе с демоном
         self.lacks: tuple[str, ...] = ()    # движки, которых рядом с ядром нет
 
     def absent(self, r: dict[str, Any]) -> bool:
@@ -230,6 +254,7 @@ class Lab:
     def call(self, tool: str, args: dict[str, Any] | None = None, server: Server | None = None, keep: str = "", timeout: float = 90) -> Call:
         args = args or {}
         r = (server or self.s).call(tool, args, timeout)
+        self.here.halted = self.here.halted or halted(r)
         key, got = label(tool, args), None if ".Can." in str(args.get("at")) else shape(r)    # схема операций сравнивается отдельно
         with self.lock:
             self.count += 1
@@ -241,7 +266,9 @@ class Lab:
                 if isinstance(h, dict) and h.get("tool"):
                     self.next_keys[next((k for k in ("args", "arguments") if k in h), "-")] = h["tool"]
             if r.get("ok") and (tool == "search" or tool in ("view", "resolve", "check") and "at" in args) and server in (None, self.s):
-                self.heads[key] = self.heads.get(key) or misnamed(tool, args, r.get("data") or {})
+                self.heads[key] = self.heads.get(key) or misnamed(tool, args, Call(tool, args, r).data)
+            if r.get("ok") and tool == "apply":
+                self.heads[key] = self.heads.get(key) or miscounted(args, r)
             for unit, p, v in given(tool, args) if r.get("ok") else ():
                 self.took.setdefault(unit, {}).setdefault(p, set()).add(hide(v)[:200])
             if keep:
@@ -253,31 +280,37 @@ class Lab:
 
     def pages(self, tool: str, args: dict[str, Any], key: str = "items", server: Server | None = None, limit: int = 400) -> tuple[Call, list[Any]]:
         """Первая страница и элементы всех страниц подряд."""
+        rows = lambda c: v if isinstance(v := c.data.get(key), list) else []  # noqa: E731
         first = c = self.call(tool, args, server)
-        out = list(c.data.get(key) or [])
-        n = 0
-        while c.ok and c.r.get("cursor") and n < limit:
-            n += 1
+        seen, out, name = [c.data], [*rows(c)], f"{tool} {args.get('at') or args.get('query') or args.get('left') or ''}"
+        while c.ok and c.r.get("cursor") and len(seen) <= limit:
             was = len(out)
             c = self.call(tool, {**args, "cursor": c.r["cursor"]}, server)
             if not c.ok:
                 return c, out
-            out += c.data.get(key) or []
+            seen.append(c.data)
+            out += rows(c)
             if c.data.get("offset", was) != was:
-                self.heads[f"offset {args.get('at')}"] = f"{args.get('at')}: после {was} строк offset {c.data['offset']}"
-        for k in ("total", "diagnosticCount"):
-            if first.ok and first.data.get(k, len(out)) != len(out) and "offset" not in args and "from" not in args and n < limit:
-                self.heads[f"{k} {args.get('at')}"] = f"{args.get('at')}: {k} {first.data[k]}, а строк {len(out)}"
+                self.heads[f"offset {name}"] = f"{name}: после {was} строк offset {c.data['offset']}"
+            if len(out) == was:
+                self.heads[f"cursor {name}"] = f"{name}: после {was} строк курсор ведёт на пустую страницу"
+        for k in ("total", "diagnosticCount"):    # число одно на все страницы. На следующих его может и не быть
+            odd = [d[k] for d in seen if d.get(k, len(out)) != len(out)]
+            if first.ok and odd and "offset" not in args and "from" not in args and len(seen) <= limit:
+                self.heads[f"{k} {name}"] = f"{name}: {k} {odd[0]}, а строк {len(out)}"
         return first, out
 
     def add(self, cid: str, title: str, ok: bool | None, *, tool: str, param: str | None = None, area: str = "answer", sev: str = "major", cause: str = "", call: Call | dict | None = None, expected: Any = "",
-            actual: Any = "", note: str = "", table: str | None = None, at: str | None = None, crash: bool = False) -> bool | None:
+            actual: Any = "", note: str = "", table: str | None = None, at: str | None = None, crash: bool = False, cut: bool | None = None) -> bool | None:
+        """Записать итог. cut - проверка сама отделила сорвавшиеся вызовы: есть ли такие. Сбой, найденный помимо них, остаётся сбоем."""
         if ok is False and isinstance(call, Call) and self.absent(call.r):    # в своей сборке движков нет: это не поломка
             ok, cause, actual, note = None, "no-engine", "движок не поставлен: " + str(call.r.get("summary"))[:200], "Проверяется только на выпуске или на упакованном плагине."
+        if ok is not None and (cut and ok if cut is not None else self.here.halted and not ok or isinstance(call, Call) and halted(call.r)):    # подвёл прогон, а не программа
+            ok, cause, note = None, "no-answer", "Вызов сорвался из-за самого прогона: машина занята или вышел срок. Ответа, который можно проверить, нет."
         if ok and isinstance(call, Call) and unheard(call.r):    # это не отказ и не пустой список: проверка, которая их ждёт, не пройдена
             ok, actual, note = False, "", "Ответа на вызов не было, проверять нечего."
         rec: dict[str, Any] = {"id": cid, "title": title, "status": "skip" if ok is None else "pass" if ok else "fail", "tool": tool, "param": param, "area": area, "sev": sev, "cause": cause or cid}
-        for k, v in (("table", table or table_of(tool)), ("at", at), ("note", note), ("crash", crash and ok is False)):    # упал процесс самой проверки: удачный повтор этого не отменяет
+        for k, v in (("table", table or table_of(tool)), ("at", at), ("unit", self.here.unit), ("note", note), ("crash", crash and ok is False)):    # упал процесс самой проверки: удачный повтор этого не отменяет
             if v:
                 rec[k] = v
         if isinstance(call, Call):
@@ -300,6 +333,7 @@ class Lab:
 
     def safe(self, title: str, f: Any, *a: Any) -> None:
         """Сбой в самой проверке не останавливает сканер, а становится записью в отчёте. Место в коде в id не входит: оно бывает разным."""
+        was, (self.here.unit, self.here.halted) = (self.here.unit, self.here.halted), (title, False)
         try:
             f(*a)
             with self.lock:
@@ -309,6 +343,8 @@ class Lab:
                 self.fallen.append(str(e))
         except Exception as e:  # noqa: BLE001 - проверка сломалась на ответе, остальные должны выполниться
             self.add(f"scanner.crash.{title}", f"Проверка «{title}» не выполнена", False, tool="view", area="contract", cause="scanner-crash", expected="проверка дошла до конца", actual=hide(traceback.format_exc()[-1200:]), note=f"{type(e).__name__}: {e}")
+        finally:
+            self.here.unit, self.here.halted = was
 
 
 def time_left() -> float:
