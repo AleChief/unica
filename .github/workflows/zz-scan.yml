@@ -1,0 +1,98 @@
+name: Verify the scanner
+on:
+  push:
+    branches: ['ci/scan-check']
+permissions:
+  contents: read
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, py: '3.12' }
+          - { os: windows-latest, py: '3.12' }
+          - { os: ubuntu-latest, py: '3.14' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: '${{ matrix.py }}' }
+      - run: python -X utf8 tests/release_scan/test_stops.py
+  same:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - shell: bash
+        env: { PYTHONUTF8: '1' }
+        run: |
+          code=0; python tests/release_scan/scan.py --release 0.18.0 --baseline no --out first > first.txt 2>&1 || code=$?; echo "первый прогон: код $code"; tail -c 6000 first.txt
+          code=0; python tests/release_scan/scan.py --release 0.18.0 --baseline first/0.18.0/report.json --out out > log.txt 2>&1 || code=$?; echo "=== против себя: код $code, ждали 0"; tail -c 6000 log.txt
+          python -c "
+          import glob, json
+          reps = [json.load(open(glob.glob(d + '/*/report.json')[0], encoding='utf-8')) for d in ('first', 'out')]
+          bad = [{c['id']: c for c in r['checks'] if c['status'] == 'fail' or c.get('flaky')} for r in reps]
+          for i in sorted(set(bad[0]) ^ set(bad[1]) | {i for b in bad for i, c in b.items() if c['cause'] == 'value-refused' or c.get('flaky')}):
+              print('ОТЛИЧИЕ', i, [str((b.get(i) or {}).get('actual'))[:400] for b in bad])
+          "
+          [ $code = 0 ]
+  previous:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - env: { PYTHONUTF8: '1' }
+        run: |
+          code=0; python tests/release_scan/scan.py --release 0.18.0 --baseline 0.17.0 --out out > log.txt 2>&1 || code=$?; echo "=== 0.18.0 против 0.17.0: код $code"; tail -c 9000 log.txt
+          python - <<'P'
+          import glob, json
+          reps = {f: {c["id"]: c for c in json.load(open(f, encoding="utf-8"))["checks"]} for f in glob.glob("out/**/report.json", recursive=True)}
+          print(sorted(reps))
+          new = next(v for k, v in reps.items() if "0.18.0" in k); old = next((v for k, v in reps.items() if "0.17.0" in k), {})
+          for i, c in new.items():
+              if c["status"] == "fail" and i not in old: print("НОВЫЙ СБОЙ", i, "|", c["title"], "|", str(c.get("actual"))[:300])
+          P
+  # Подмена на каждое правило: код и та проверка, которая обязана её заметить (try/broken.py).
+  broken:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { base: none, list: 'diff_bytes:1 diff_twice:1 diff_page:1 told:1 effects:1 operations:1' }
+          - { base: none, list: 'kind_lost:1 conf_value:1 set_lost:1 handler:1 length:1 standard:1' }
+          - { base: none, list: 'lines:1 can_twice:1 part_lost:1 ref_twice:1 caller_twice:1 tool_twice:1' }
+          - { base: none, list: 'op_twice:1 diag_twice:1 same_defect:1 page_empty:1 page_total:1 page_shape:1' }
+          - { base: none, list: 'token_once:0 token_always:1 daemon_dies:1' }
+          - { base: none, list: 'token_alive:1 wrote_lost:1 told_empty:1 told_part:1 field_empty:1' }
+          - { base: none, list: 'exec_count:1 exec_mode:1 exec_plan:1 exec_at:1 exec_changed:1 plan_invalid:1 support:1' }
+          - { base: sweep, list: 'late:3' }
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with: { python-version: '3.12' }
+      - shell: bash
+        env: { PYTHONUTF8: '1' }
+        run: |
+          set +e
+          python try/broken.py ${{ matrix.base }} > base.txt 2>&1; code=$?; echo "эталон: код $code (ждали 0)"
+          [ $code = 0 ] || { tail -c 5000 base.txt; exit 1; }
+          bad=0
+          for x in ${{ matrix.list }}; do
+            name=${x%%:*}; want=${x##*:}; t=$SECONDS
+            python try/broken.py $name $want > log.txt 2>&1; code=$?
+            echo "=== $name: код $code (ждали $want), $((SECONDS - t)) с"; grep "^ПОДМЕНА" log.txt
+            [ $code = $want ] || { bad=1; tail -c 4000 log.txt; }
+          done
+          exit $bad
