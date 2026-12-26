@@ -35,7 +35,7 @@ class S(NamedTuple):
     see: str = ""                  # адрес, который после записи должен читаться
     gone: str = ""                 # адрес, который после записи должен исчезнуть
     refuse: str = ""               # операция обязана отказать; в тексте отказа - это слово
-    may: str = ""                  # отказать или предупредить в плане операция тоже вправе, если назовёт это место
+    may: str = ""                  # отказать операция тоже вправе, если назовёт это место; предупреждение в плане снимает нарушения только в названных местах
     also: str = ""                 # что ещё в файлах операция меняет по праву
     told: list[str] = []           # все адреса в changed, когда по файлам их не вывести: операция трогает объект и его часть
 
@@ -260,14 +260,19 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
         for x in ("plan", "diff", "exec", "told", "xml", "only", "whole", "check", "view", "undo"):
             lab.add(f"{cid}.{x}", title, None, cause="refused", expected="операция исполнена", actual="операция отказала и назвала место", **kw)
         return
-    warned = bool(s.may and c.ok and re.search(s.may, warnings(c.r)))
+    said = set(re.findall(s.may, warnings(c.r))) if s.may and c.ok and s.op != "object.create" else set()    # места, названные в предупреждении. Новый объект чужих ссылок не рвёт: у него may - только для отказа
+
+    def broken(now: dict[str, bytes | None]) -> tuple[set[str], list[str]]:
+        """Новые нарушения: все и те, о месте которых план не предупредил."""
+        new = problems({p: d for p, d in {**b.was, **now}.items() if d is not None}, root) - base
+        return new, sorted(x for x in new if not any(w in x for w in said))
     if s.refuse:
-        if c.ok and token and not warned:
+        if c.ok and token:
             b.run(lab, token)
-            new = problems({p: d for p, d in {**b.was, **current(b)}.items() if d is not None}, root) - base
-            lab.add(cid, title, False, cause="write-not-refused", sev="crit" if new else "major", call=c, expected=f"отказ, который называет причину ({s.refuse})", actual="записано. " + "\n".join(sorted(new)[:6]), **kw)
+            new, hidden = broken(current(b))
+            lab.add(cid, title, bool(said) and not hidden, cause="write-not-refused", sev="crit" if new else "major", call=c, expected=f"отказ, который называет причину ({s.refuse})", actual="записано. " + "\n".join(hidden[:6]), **kw)
         else:
-            lab.add(cid, title, warned or c.says(s.refuse), cause="refusal-vague", call=c, expected=f"отказ называет причину ({s.refuse})", **kw)
+            lab.add(cid, title, bool(said) or c.says(s.refuse), cause="refusal-vague", call=c, expected=f"отказ называет причину ({s.refuse})", **kw)
         return
     if not lab.add(cid, f"{title} - план принят", c.ok and bool(token), sev="crit", cause="op-refused", call=c, expected="план с executionToken", **kw):
         return
@@ -296,8 +301,8 @@ def scenario(lab: Lab, b: Bench, cid: str, set_: str, root: str, s: S) -> None:
         added = "\n".join("\n".join(set((v or b"").decode("utf-8", "replace").split("\n")) - set((b.was.get(p) or b"").decode("utf-8", "replace").split("\n"))) for p, v in now.items()) + "\n".join(now)
         with lab.lock:
             lab.effects |= {("apply", "at"), ("apply", "ops")} | {(op, p) for _, op, a in s.do for p, v in passed(a) if visible(p, v, added)}
-    new = problems({p: d2 for p, d2 in {**b.was, **now}.items() if d2 is not None}, root) - base
-    lab.add(f"{cid}.whole", f"{title} - выгрузка осталась цельной", not new or warned, sev="crit", cause="integrity", call=x, expected="ни одной новой висячей ссылки либо предупреждение о ней в плане", actual="\n".join(sorted(new)[:8]), **kw)
+    new, hidden = broken(now)
+    lab.add(f"{cid}.whole", f"{title} - выгрузка осталась цельной", not hidden, sev="crit", cause="integrity", call=x, expected="ни одной новой висячей ссылки либо предупреждение о каждой в плане", actual="\n".join(hidden[:8]), **kw)
     if new:
         ch = lab.call("check", {"at": at}, b.server)
         lab.add(f"{cid}.check", f"check замечает последствие: {s.title}", ch.data.get("status") != "passed", tool="check", param="at", area="answer", cause="check-misses", call=ch, expected="нарушение названо", actual=str(ch.data.get("status")))

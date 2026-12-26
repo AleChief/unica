@@ -130,7 +130,7 @@ def names(lab: Lab, d: Dump, *more: Dump) -> None:
     for a, k, n in walk(d):
         kinds.setdefault(group(a, k), []).append((a, n))
 
-    def judge(q: str, c: Call, got: list[dict[str, Any]]) -> None:
+    def judge(q: str, c: Call, got: list[dict[str, Any]], every: bool = True) -> None:
         """Каждая строка ответа: узел есть, вид, заголовок и причина верны, второй раз он не назван."""
         def whole(m: dict[str, Any]) -> bool:
             at, why = m.get("at"), str(m.get("reason"))
@@ -150,7 +150,8 @@ def names(lab: Lab, d: Dump, *more: Dump) -> None:
             want = {"kind": p[0], "type": "root"} if p == ["Configuration"] else {"kind": p[0], "type": "collection", "parent": f"{top}:Configuration"} if len(p) == 1 else {"kind": p[0], "type": "object", "parent": f"{top}:{p[0]}", "name": p[1]}
             if len(p) < 3 and {k: v for k, v in x.items() if k in ("kind", "type", "parent", "name")} != want or len(p) == 2 and at not in real:
                 alien[f"pathNodes {at}: {x}"] = q
-        asked[q] = {m.get("at") for m in got} if c.ok else set()
+        if every:    # с отбором по виду в ответе не все
+            asked[q] = {m.get("at") for m in got} if c.ok else set()
 
     def one(k: str) -> None:
         lost, last = [], None
@@ -167,11 +168,9 @@ def names(lab: Lab, d: Dump, *more: Dump) -> None:
     for q, want, args in (("Заказ клиента", "main:Document.ЗаказПокупателя", {}), ("Договоры контрагентов", "main:Catalog.Договоры", {}), ("Розничная цена", "main:Enum.ВидыЦен.EnumValue.Розничная", {}), ("договоры", "main:Catalog.Договоры", {}),
                           ("Склад", "main:Catalog.Склады", {"kind": "Catalog"}), ("оговор", "main:Catalog.Договоры", {"match": "nameContains"})):
         c, got = lab.pages("search", {"corpus": "names", "query": q, **args}, "matches", limit=8)
-        judge(q, c, got)
-        if "kind" in args:
-            asked.pop(q)
+        judge(q, c, got, "kind" not in args)
         at = [m.get("at") for m in got]
-        lab.add(f"search.names.q.{q.replace(' ', '_')}", f"Поиск имён: «{q}» {args or ''}", want in at and ("kind" not in args or all(m.get("kind") == args["kind"] for m in got)), tool="search", param=next(iter(args), "query"), cause="search-names", table="Имена и синонимы", call=c, expected=want, actual=at[:8])
+        lab.add(f"search.names.q.{q.replace(' ', '_')}", f"Поиск имён: «{q}» {args or ''}", want in at and all(m.get("kind") == args.get("kind", m.get("kind")) and ("match" not in args or m.get("reason") == "name") for m in got), tool="search", param=next(iter(args), "query"), cause="search-names", table="Имена и синонимы", call=c, expected=want, actual=at[:8])
     lab.add("search.alien.names", "Поиск по имени показывает только узлы из выгрузки", any(asked.values()) and not alien, tool="search", param="corpus", cause="search-alien", table="Имена и синонимы", expected="каждый адрес есть в выгрузке, вид, заголовок и причина верны", actual="\n".join(f"{a} по запросу «{n}»" for a, n in sorted(alien.items())[:12]))
     def meant(q: str, x: Dump, a: str, n: str) -> bool:
         """Узел обязан быть в ответе: запрос есть в его имени либо запрос - полное имя его объекта. Части объекта поиск находит по пути."""
