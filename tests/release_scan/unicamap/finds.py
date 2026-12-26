@@ -15,7 +15,7 @@ from typing import Any
 
 from .bsltext import strip
 from .integrity import REF, SET, TYPE
-from .lab import Call, Lab, show
+from .lab import Call, Lab, plain, show
 from .reads import SECTIONS, WORKERS, agree, off
 from .truth import FOLDER, MD, RU, V8, XR, Dump, Node, methods, tag
 
@@ -361,7 +361,7 @@ def resolve(lab: Lab, dumps: list[tuple[Dump, str]]) -> None:
             top = ms[0]["line"]    # директивы над объявлением относятся к методу
             while top and re.match(r"\s*[&#]", t.split("\n")[top - 1]):
                 top -= 1
-            if (r.data.get("path"), ln.get("state"), ln.get("from"), ln.get("to")) != (path, "range", top + 1, ms[0]["last"] + 1):
+            if (r.ok, r.data.get("path"), ln.get("state"), ln.get("from"), ln.get("to")) != (True, path, "range", top + 1, ms[0]["last"] + 1):
                 bad.append(f"{at}.Method.{ms[0]['name']}: {r.data.get('path')} {ln}, в файле {path} {top + 1}-{ms[0]['last'] + 1}")
         lab.add(f"resolve.{pre}lines", "Строка модуля → метод и обратно", not bad, tool="resolve", param="paths", cause="resolve-wrong", table="Модули BSL", call=c, expected="метод, которому принадлежит строка", actual="\n".join(bad[:15]))
 
@@ -385,13 +385,13 @@ def diffs(lab: Lab, d: Dump) -> None:
     a, b = "main:Catalog.Контрагенты", "main:Catalog.Склады"
     full, all_ = lab.pages("diff", {"left": a, "right": b, "limit": 50}, "changes")
     _, small = lab.pages("diff", {"left": a, "right": b, "limit": 2}, "changes")
-    lab.add("diff.pages", "Сравнение страницами по 2 равно сравнению целиком", full.ok and small == all_ and len(all_) > 5 and full.data.get("equal") is False and bool(full.data.get("truncated")) == bool(full.r.get("cursor")), tool="diff", param="cursor", cause="paging", table="Описатели объектов", call=full, expected=len(all_), actual=len(small))
+    lab.add("diff.pages", "Сравнение страницами по 2 равно сравнению целиком", full.ok and plain("changes", small) == plain("changes", all_) and len(all_) > 5 and full.data.get("equal") is False and bool(full.data.get("truncated")) == bool(full.r.get("cursor")), tool="diff", param="cursor", cause="paging", table="Описатели объектов", call=full, expected=len(all_), actual=len(small))
     ca, cb = lab.view(a), lab.view(b)
     want = {p: [x, y] for p, x, y in gaps(ca.data, cb.data)}
     props = {k for x in (a, b) if x in d.by for k in d.by[x].scalars()}
-    # новые сведения карточек сравнение показывать не обязано, но если показало, стороны должны быть верны
+    # новые сведения карточек сравнение показывать не обязано, и стороны у них не сверяются: в каждом ответе может стоять своё
     asked = lambda p: (m := re.fullmatch(r"/(?:at|kind|title|branches/\d+(?:/at|/count)?|props/(\w+))", str(p))) and m[1] in {None, "kind", *props}  # noqa: E731
     seen = [x.get("path") for x in all_]
     bad = off(filter(asked, want), [str(p) for p in seen if asked(p) or not str(p).startswith("/")])
-    bad += "".join(f"\n{x['path']}: {x.get('left')!r} и {x.get('right')!r}, в карточках {want[x['path']]}" for x in all_ if x.get("path") in want and not agree([x.get("left"), x.get("right")], want[x["path"]]))
+    bad += "".join(f"\n{x['path']}: {x.get('left')!r} и {x.get('right')!r}, в карточках {want[x['path']]}" for x in all_ if x.get("path") in want and asked(x["path"]) and not agree(plain("changes", [x.get("left"), x.get("right")]), want[x["path"]]))
     lab.add("diff.props", "Сравнение называет все различия карточек и обе стороны", ca.ok and cb.ok and full.ok and not bad, tool="diff", param="right", cause="diff-wrong", table="Описатели объектов", call=full, expected=f"{len(want)} различий", actual=bad)

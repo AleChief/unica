@@ -21,7 +21,8 @@ CATCH = {
     "part_lost": r"search\.names\.whole", "ref_twice": r"search\.alien\.refs", "caller_twice": r"graph\..+\.extra", "tool_twice": r"tool\.twins", "op_twice": r"run\.list", "diag_twice": r"valid\..+", "same_defect": r"check\.(limit|cursor)",
     "page_empty": r"view\.(cursor|heads)", "page_total": r"view\.heads", "page_shape": r"view\.(cursor|heads)", "token_always": r"write\..+\.exec", "late": "", "token_once": "",
     "token_alive": r"write\..+\.exec", "wrote_lost": r"write\..+\.exec", **dict.fromkeys(("exec_count", "exec_mode", "exec_plan", "exec_at", "exec_changed", "plan_invalid"), r"apply\.counts"), "told_empty": r"write\..+\.told", "told_part": r"write\..+\.told",
-    "field_empty": "", "support": r"node\..+", "daemon_dies": r"server\.daemon", "none": "", "sweep": ""}
+    "field_empty": "", "support": r"node\..+", "daemon_dies": r"server\.daemon", "none": "", "sweep": "",
+    "bad_flag": r"view\.heads", "refused": r"view\.heads", "changed_new": ""}
 new = {"новое": "x"}    # лишнее поле: повтор строки от этого не перестаёт быть повтором
 seen: dict = {}
 
@@ -80,6 +81,14 @@ def hurt(name: str, tool: str, args: dict, r: dict) -> None:
             d.update({"effects": 0} if "effects" in d else {})
         if name == "told_part" and r.get("changed") and r["changed"][0]["at"].count(".") == 1:
             r["changed"][0]["at"] += ".Form.Нет"
+        if name == "changed_new" and r.get("changed"):    # верный ответ: в строках новое поле, у плана и исполнения своё
+            seen[name] = seen.get(name, 0) + 1
+            for x in r["changed"]:
+                x["новое"] = seen[name]
+    if name == "bad_flag" and tool in ("view", "search", "resolve", "diff", "check"):
+        r["_bad"] = True
+    if name == "refused" and (tool == "resolve" and "paths" in args or tool == "search" and args.get("corpus") == "references"):
+        r.update(ok=False, _bad=True)
     if name == "field_empty" and tool == "view":
         blank(d)
     if name == "support" and isinstance((d.get("props") or {}).get("support"), dict):
@@ -189,6 +198,8 @@ def main(name: str, want: int) -> int:
         return code if re.search(r"Нестабильно.+write\.\S+\.diff", said) else 9
     if name == "field_empty":
         return code if re.search(r"mutationCapability.*пусто", said) else 9
+    if name == "changed_new":
+        return code if seen.get(name, 0) > 100 else 9
     if name == "late":
         return code if {now[i]["cause"] for i in fell} == {"no-answer"} and any(i.endswith(".only") for i in fell) and any(i.endswith(".seen") for i in fell) else 9
     return code if not CATCH[name] or any(re.fullmatch(CATCH[name], i) for i in fell) else 9

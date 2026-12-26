@@ -113,6 +113,14 @@ class Exit:
             self.handle = None
 
 
+def ended(e: Exit) -> int | None:
+    """Код процесса, которого уже нет в списке. None - узнать не удалось. В Linux программа пропадает чуть раньше, чем виден её код."""
+    end = time.monotonic() + LATE
+    while (code := e.code()) is None and time.monotonic() < end:
+        time.sleep(0.02)
+    return code
+
+
 def _family(pid: int) -> list[int]:
     """Процесс и все его потомки: движки переживают завершение своего демона."""
     out = subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True, timeout=30).stdout.split()
@@ -235,6 +243,7 @@ def working(r: dict[str, Any], *also: str) -> str:
 
 PAUSE, BUSY = 1, 60    # секунд между повторами вызова, о которых просит сам сервер, и на все повторы
 CANCEL = 30    # секунд, чтобы отменённое задание остановилось
+LATE = 1    # секунд на то, чтобы стал виден код завершившегося процесса
 
 
 class Server:
@@ -387,7 +396,7 @@ class Server:
         if r.get("ok") or not any(isinstance(d, dict) and str(d.get("code")).startswith("task_") for d in r.get("diagnostics") or []):
             return False
         self.watch()
-        return any(self.exits[p].code() == 0 for p in self.gone - before)
+        return any(ended(self.exits[p]) == 0 for p in self.gone - before)
 
     def drop(self, task: str, timeout: float) -> dict[str, Any]:
         """Срок вышел: отменить задание и дождаться его конца, иначе оно допишет файлы уже в следующую проверку. Успело закончиться само - это его итог."""
@@ -419,7 +428,7 @@ class Server:
                 self.exits[p] = Exit(p)
             self.gone = self.exits.keys() - now.keys()
             for p in sorted(settled - now.keys() - self.starved):
-                code = self.exits[p].code()
+                code = ended(self.exits[p])
                 self.left += code == 0
                 self.lost += [] if code == 0 else [f"демон {p} завершился сам, код {'неизвестен' if code is None else code}"]
             self.daemons = {p: -1 if p in settled or self.answers > self.daemons.get(p, self.answers) else self.answers for p in now}

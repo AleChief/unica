@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .lab import Call, Lab
+from .lab import ROWS, Call, Lab, plain
 from .reads import agree
 from .release import Plugin
 from .server import lay, restore, snapshot
@@ -26,7 +26,7 @@ def unlike(plan: Call, c: Call) -> str:
     """Чем diff плана или ответ на исполнение расходится с самим планом. Поле, которого у одного из них нет, не сравнивается: в прошлых версиях его могло не быть."""
     a, b = ({**{k: x.data[k] for k in ("planHash", "operationCount", "effects", "borrowing", "planIdentity", "sourceSet") if k in x.data}, **{k: x.r[k] for k in ("at", "changed", "rev") if k in x.r}} for x in (plan, c))
     a |= {"sourceSet": str(plan.args.get("at")).split(":")[0], **({"planIdentity": a["rev"]} if "rev" in a else {})}
-    odd = [f"{k} в плане {a[k]!r}, а в ответе {b[k]!r}" for k in a.keys() & b.keys() if not agree(a[k], b[k])]
+    odd = [f"{k} в плане {a[k]!r}, а в ответе {b[k]!r}" for k in a.keys() & b.keys() if not agree(plain(k, a[k]) if k in ROWS else a[k], b[k])]
     return f"{c.tool} {plan.args.get('at')}: {'; '.join(sorted(odd))}"[:600] if odd else ""
 
 
@@ -38,10 +38,10 @@ class Bench:
 
     def plan(self, lab: Lab, at: str, ops: dict | list, keep: str = "") -> tuple[Call, str]:
         self.asked = at, ops
+        self.server.watch()
+        self.before = set(self.server.gone)    # до вызова: демон мог уйти сразу после ответа, и план ушёл вместе с ним
         self.made = c = lab.call("apply", {"at": at, "ops": [ops] if isinstance(ops, dict) else ops}, self.server, keep)
         self.token = c.data.get("executionToken") or ""
-        self.server.watch()
-        self.before = set(self.server.gone)
         return c, self.token
 
     def widowed(self) -> bool:

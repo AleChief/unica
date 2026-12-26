@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, NamedTuple
 
 from .bench import Bench, Pool, lost
-from .lab import Lab, time_left
+from .lab import Lab, plain, time_left
 from .server import halted, working
 from .truth import Dump
 from .units import params_of
@@ -182,14 +182,14 @@ def protocol(lab: Lab) -> None:
     for off, want in ((3, 3), (0, 0)):
         c = lab.call("view", {"at": "main:Catalog", "offset": off, "limit": 2})
         full, items = lab.pages("view", {"at": "main:Catalog"})
-        lab.add(f"view.offset.{off}", f"offset={off}: страница с нужного места", c.ok and c.data["items"] == items[want:want + 2] and c.data.get("offset") == off and c.data.get("total") == len(items), tool="view", param="offset", area="param", cause="paging", call=c, expected=[i["at"] for i in items][want:want + 2])
+        lab.add(f"view.offset.{off}", f"offset={off}: страница с нужного места", c.ok and plain("items", c.data["items"]) == plain("items", items[want:want + 2]) and c.data.get("offset") == off and c.data.get("total") == len(items), tool="view", param="offset", area="param", cause="paging", call=c, expected=[i["at"] for i in items][want:want + 2])
     c = lab.call("view", {"at": "main:Catalog", "from": "ск"})
     n = next((n for n, i in enumerate(items) if i.get("at") == "main:Catalog.Склады"), 0)
-    lab.add("view.from", "from находит первое имя с этим началом", c.ok and n > 0 and c.data.get("items") == items[n:] and (c.data.get("offset"), c.data.get("total")) == (n, len(items)), tool="view", param="from", area="param", cause="paging", call=c, expected="main:Catalog.Склады первым")
+    lab.add("view.from", "from находит первое имя с этим началом", c.ok and n > 0 and plain("items", c.data.get("items")) == plain("items", items[n:]) and (c.data.get("offset"), c.data.get("total")) == (n, len(items)), tool="view", param="from", area="param", cause="paging", call=c, expected="main:Catalog.Склады первым")
     c = lab.call("view", {"at": "main:Catalog", "from": "яяя"})
     lab.add("view.from.none", "from без совпадений - пустая страница", c.ok and not c.data.get("items") and c.data.get("offset") == c.data.get("total") == len(items), tool="view", param="from", area="param", cause="paging", call=c, expected="offset = total")
     c, parts = lab.pages("view", {"at": "main:Catalog", "limit": 2})
-    lab.add("view.cursor", "Список страницами по 2 равен списку целиком", c.ok and len(items) > 2 and parts == items, tool="view", param="cursor", area="param", cause="paging", call=c, expected=[i.get("at") for i in items], actual=parts if c.ok else "")
+    lab.add("view.cursor", "Список страницами по 2 равен списку целиком", c.ok and len(items) > 2 and plain("items", parts) == plain("items", items), tool="view", param="cursor", area="param", cause="paging", call=c, expected=[i.get("at") for i in items], actual=parts if c.ok else "")
 
 
 def service(lab: Lab, b: Bench) -> None:

@@ -17,11 +17,22 @@ from typing import Any
 
 from .release import ENGINES, Plugin
 from .server import Down, Server, crashed, halted, panics, starved, unheard
+from .truth import FOLDER
 from .units import table_of
 
 AREAS = {"tool": "Инструмент", "param": "Параметр", "answer": "Формирование ответа", "write": "Запись", "index": "Индекс", "contract": "Протокол", "source": "Самопроверка"}
-# Списки того, чего не хватило, предупреждения и подсказки: пустой - хороший знак, поэтому их состав не сравнивается.
-SHORTAGE = re.compile(r"(?i)(warnings|hints?|limits|diagnostics|errors|next|missing\w*|unresolved\w*|skipped\w*)$")
+# Списки того, чего не хватило, предупреждения, подсказки и причина ограничения: пустой - хороший знак, поэтому их состав не сравнивается.
+SHORTAGE = re.compile(r"(?i)(warnings|hints?|limits|diagnostics|errors|next|missing\w*|unresolved\w*|skipped\w*|support\.reason)$")
+# По каким полям сверяются строки двух ответов об одном и том же. Остальные не сравниваются: в новом поле у каждого ответа может стоять своё время или номер.
+ROWS = {k: frozenset(v.split()) for k, v in {
+    "items": """Indexing LineNumberLength TypeReductionMode Use UseInTotals addressingDimension allowedLength area at autoRecord binding branches callOptions children color comment count declarationLine
+         denyIncompleteValues description digits direct directive doc docFields endLine event example export extension fillValue fraction fractions handles inExchangePlan incomplete item keys kind length limits line mainFilter
+         master metadataPath methodKind methods mutationCapability name nameColumn otherSections owner parameters props relation required returns schemaVersion seeAlso sign signature synonym template text title type typeText
+         types unparsed value variants""",
+    "matches": "at column line scope snippet", "totals": "at files kinds matches modules rest " + " ".join(FOLDER), "changes": "at count left path right", "diagnostics": "code field message metadataPath severity validator",
+    "changed": "at event", "borrowing": "index at from parentUuid created"}.items()}
+# Списки, которые бывают только у полного ответа: отказ с такими строками - противоречие.
+FOUND = ("items", "matches", "changes", "chunks", "branches", "validators", "sections", "components")
 
 
 def hide(text: str) -> str:
@@ -66,18 +77,25 @@ class Call:
         return not self.ok and bool(re.search(what, f"{self.r.get('summary')}{self.r.get('diagnostics')}"))
 
 
+def plain(key: str, v: Any) -> Any:
+    """Строки раздела key без полей, о которых сканер не знает."""
+    if isinstance(v, dict):
+        return {k: plain(key, x) for k, x in v.items() if k in ROWS[key]}
+    return [plain(key, x) for x in v] if isinstance(v, list) else v
+
+
 def fields(o: Any, at: str = "") -> set[str]:
     """Пути полей ответа: matches[].line. Ключ, который сам данные (имя объекта или файла), записан как «*».
 
     Непустой список отмечен как matches[]: список, который опустел везде, - такая же пропажа, как пропавшее поле.
-    Поле без значения отмечено вопросом: title? - поле есть, но в нём null или пустая строка."""
+    Поле без значения отмечено вопросом: title? - поле есть, но в нём null, пустая строка или пустой список."""
     if isinstance(o, list):
         return {p for v in o for p in fields(v, at + "[]")} | ({at + "[]"} if any(v not in (None, "") for v in o) else set())
     out: set[str] = set()
     if isinstance(o, dict):
         for k, v in o.items():
             p = (at + "." if at else "") + (k if re.fullmatch(r"[A-Za-z_]\w*", k, re.A) else "*")
-            out |= set() if SHORTAGE.search(p) else {p + "?" if v in (None, "") else p} | fields(v, p)
+            out |= set() if SHORTAGE.search(p) else {p + "?" if v in (None, "", []) else p} | fields(v, p)
     return out
 
 
@@ -160,6 +178,15 @@ def framed(tool: str, args: dict[str, Any], r: dict[str, Any]) -> str:
     out += [f"stoppedBy {why}, а курсор{'' if more else 'а нет'}"] if why is not None and (why == "complete") == more else []
     out += [f"truncated {d['truncated']}, а курсор{'' if more else 'а нет'}"] if tool == "diff" and d.get("truncated", more) != more else []
     return f"{tool} {json.dumps(args, ensure_ascii=False)[:160]}: {'; '.join(out)}" if out else ""
+
+
+def contrary(tool: str, args: dict[str, Any], r: dict[str, Any]) -> str:
+    """Ответ сам себе противоречит: ok и isError говорят разное либо это отказ, а результат на месте. Поиск по символам отказывает вместе с найденным."""
+    ok, d = bool(r.get("ok")), Call(tool, args, r).data
+    odd = f"ok {ok}, а isError {ok}" if bool(r.get("_bad", not ok)) == ok else ""
+    if not ok and "role" not in args and (left := [k for k, v in (("changed", r.get("changed")), *((k, d.get(k)) for k in ("executionToken", *FOUND))) if v]):
+        odd += ("; " if odd else "") + f"отказ, а в ответе есть {', '.join(left)}"
+    return f"{tool} {json.dumps(args, ensure_ascii=False)[:160]}: {odd}" if odd else ""
 
 
 def label(tool: str, args: dict[str, Any]) -> str:
@@ -280,6 +307,8 @@ class Lab:
             if r.get("ok") and (tool == "search" or tool in ("view", "resolve", "check") and "at" in args) and server in (None, self.s):
                 self.heads[key] = self.heads.get(key) or misnamed(tool, args, Call(tool, args, r).data)
             if r.get("ok") and ((odd := framed(tool, args, r) or (miscounted(args, r) if tool == "apply" else "")) or tool == "apply"):
+                self.heads[key] = self.heads.get(key) or odd
+            if odd := contrary(tool, args, r):
                 self.heads[key] = self.heads.get(key) or odd
             for unit, p, v in given(tool, args) if r.get("ok") else ():
                 self.took.setdefault(unit, {}).setdefault(p, set()).add(hide(v)[:200])

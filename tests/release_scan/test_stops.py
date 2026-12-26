@@ -28,9 +28,9 @@ sys.path.insert(0, str(HERE))
 
 import scan  # noqa: E402
 from unicamap import bench, cli, extras, finds, integrity, params, reads, release, report, selftest, server, static_rs, sweep, units, writes  # noqa: E402
-from unicamap.lab import Call, Lab, fields, hide, label, misnamed, norm, shape, show  # noqa: E402
+from unicamap.lab import FOUND, ROWS, Call, Lab, fields, hide, label, misnamed, norm, plain, shape, show  # noqa: E402
 from unicamap.server import REFERENCE, Down, Server, clean_env, command, working  # noqa: E402
-from unicamap.truth import Dump  # noqa: E402
+from unicamap.truth import FOLDER, Dump  # noqa: E402
 
 CRASH: dict[str, Any] = {"status": "fail", "cause": "scanner-crash", "actual": "AttributeError"}
 SELF = ("scanner.damage.x", "scanner.integrity.1")    # самопроверка сканера: не прошла - отчёту верить нельзя, чей бы он ни был
@@ -197,6 +197,11 @@ class Stops(unittest.TestCase):
     def test_field_of_a_missing_engine_is_not_lost(self) -> None:
         """Без v8-runner короче словарь операций, без любого движка - сведения о нём. Остальные поля сравниваются."""
         ours = {"run {}": ["run", ["data.operations[].argsSchema", "data.rows"]], "view {}": ["view", ["data.dependencies[].can", "data.title"]]}
+        for tool, name in (("run", "data.operations"), ("view", "data.dependencies")):    # раздел остался, но пустой
+            self.old["shapes"], self.new["shapes"] = {"t {}": [tool, [name, f"{name}[]", f"{name}[].x"]]}, {"t {}": [tool, [f"{name}?"]]}
+            for lacks, want in (((), {f"field.{tool}.{name}"}), (("v8-runner",), set())):
+                self.new["lacks"] = lacks
+                self.assertEqual(set(self.why()), want)
         self.old["shapes"] = ours
         self.new["shapes"] = {"run {}": ["run", []], "view {}": ["view", []]}
         rest, run, view = {"field.run.data.rows", "field.view.data.title"}, "field.run.data.operations[].argsSchema", "field.view.data.dependencies[].can"
@@ -423,6 +428,7 @@ class Shape(unittest.TestCase):
     def test_paths(self) -> None:
         value = {"forms": ["a"], "rows": [{"a": 1}, {"b": {"c": None}}], "Имя склада": 1, "warnings": ["w"], "next": [{"tool": "t"}]}
         self.assertEqual(fields(value), {"forms", "forms[]", "rows", "rows[]", "rows[].a", "rows[].b", "rows[].b.c?", "*"})
+        self.assertEqual(fields({"support": {"editable": False, "reason": "x"}, "reason": "y"}), {"support", "support.editable", "reason"}, "причины ограничения не станет вместе с ограничением")
         self.assertIsNone(shape({"ok": False, "summary": "нет"}))
         self.assertEqual(shape({"ok": True, "_text": "строка"}), {"ok", "текст"})
         for text in ("Готово", "Task is still working. Call unica.task.result"):    # текст рядом со structuredContent зависит от того, ушёл ли вызов в фон
@@ -432,11 +438,12 @@ class Shape(unittest.TestCase):
     def test_emptied_list_is_lost(self) -> None:
         old, new = rep("1.0.0"), rep("1.1.0")
         old["shapes"]["t {}"][1], new["shapes"]["t {}"][1] = (sorted(shape({"ok": True, "kinds": x})) for x in (["a"], []))
-        self.assertEqual([f["field"] for f in report.compare(new, old)["fields"]], ["kinds[]"])
+        self.assertEqual([f["field"] for f in report.compare(new, old)["fields"]], ["kinds"])
 
     def test_emptied_field_is_lost(self) -> None:
-        """Поле, в котором теперь всегда null или пустая строка, пропало. То, что и раньше бывало пустым, - нет: хватит одного ответа со значением."""
-        for was, now, want in ((["a"], [None], ["x"]), (["a"], [""], ["x"]), (["a", None], ["", "б"], []), ([None], [""], []), ([None], ["a"], []), (["a"], [0], []), (["a"], [False], []), ([""], [...], ["x"]), (["a", ""], [...], ["x"]), ([{"y": 1}], [None], ["x"]), ([["a"]], [[None]], ["x[]"])):
+        """Поле, в котором теперь всегда null, пустая строка или пустой список, пропало. То, что и раньше бывало пустым, - нет: хватит одного ответа со значением."""
+        for was, now, want in ((["a"], [None], ["x"]), (["a"], [""], ["x"]), (["a", None], ["", "б"], []), ([None], [""], []), ([None], ["a"], []), (["a"], [0], []), (["a"], [False], []), ([""], [...], ["x"]), (["a", ""], [...], ["x"]), ([{"y": 1}], [None], ["x"]), ([["a"]], [[None]], ["x[]"]),
+                               (["a"], [[]], ["x"]), ([["a"]], [[]], ["x"]), ([["a"]], [None], ["x"]), ([[]], [None], []), ([None], [[]], []), ([{"next": 1}], [{}], []), ([[]], [["a"]], []), ([["a"], []], [[], ["a"]], []), ([[]], [...], ["x"])):
             old, new = rep("1.0.0"), rep("1.1.0")
             for r, values in ((old, was), (new, now)):
                 r["shapes"] = {f"t {n}": ["t", sorted(shape({"ok": True, **({} if v is ... else {"x": v})}))] for n, v in enumerate(values)}
@@ -555,9 +562,9 @@ class Processes(unittest.TestCase):
     def test_task_lost_with_its_daemon(self) -> None:
         """Демон остановился по правилам, пока шло задание: это срыв прогона. Живой демон или упавший задание терять не вправе."""
         refusal = {"ok": False, "summary": "Task failed", "diagnostics": [{"code": "task_failed", "failureReason": "interrupted"}]}
-        for name, code, reply, want in (("остановился", 0, refusal, True), ("упал", 101, refusal, False), ("жив", None, refusal, False), ("отказ по делу", 0, {"ok": False, "summary": "x", "diagnostics": [{"code": "not_found"}]}, False)):
+        for name, code, reply, want in (("остановился", 0, refusal, True), ("код виден не сразу", 0, refusal, True), ("упал", 101, refusal, False), ("жив", None, refusal, False), ("отказ по делу", 0, {"ok": False, "summary": "x", "diagnostics": [{"code": "not_found"}]}, False)):
             with self.subTest(name), self.server(self.INIT + f"    elif 'id' in m: say(m, {{'structuredContent': {reply!r}}})\n") as s:
-                s.exits[7] = mock.Mock(code=lambda c=code: c)
+                s.exits[7] = mock.Mock(code=mock.Mock(side_effect=itertools.chain([None] * 3 * name.startswith("код"), itertools.repeat(code))))
                 with mock.patch.object(server, "daemons", side_effect=itertools.chain([{7: "unica"}], itertools.repeat({7: "unica"} if code is None else {}))):
                     self.assertEqual(server.halted(s.call("view", {})), want)
                     self.assertFalse(server.halted(s.call("view", {})), "следующий вызов шёл уже к новому демону")
@@ -654,6 +661,20 @@ class Processes(unittest.TestCase):
             self.assertEqual(s.lost[2:], ["демон 5 завершился сам, код неизвестен"])
         self.assertEqual(self.statuses()["server.daemon"], "fail")
         self.assertTrue(next(c for c in self.lab.checks if c["id"] == "server.daemon")["crash"])
+
+    def test_exit_code_seen_late(self) -> None:
+        """В Linux код завершившегося процесса виден не сразу: спросить надо ещё раз, но не дольше секунды."""
+        for codes, lost, left in (([None, None, 0], [], 1), ([None, 3], ["код 3"], 0), ([None], ["код неизвестен"], 0)):
+            with self.subTest(codes), self.server(self.INIT + "    elif 'id' in m: say(m, {'structuredContent': {'ok': True}})\n") as s:
+                s.exits[7], seen = mock.Mock(code=mock.Mock(side_effect=itertools.chain(codes, itertools.repeat(codes[-1])))), {7: "unica"}
+                with mock.patch.object(server, "daemons", side_effect=lambda home: dict(seen)):
+                    s.watch()
+                    s.call("view", {})
+                    s.watch()
+                    seen, begin = {}, time.monotonic()
+                    s.watch()
+                self.assertEqual(([x.split(", ")[1] for x in s.lost], s.left), (lost, left))
+                self.assertLess(time.monotonic() - begin, 3)
 
     def test_daemon_that_left_by_the_rules(self) -> None:
         """Код 0 - демон остановился сам, не подтвердив запись квитанции. Любой другой код - падение."""
@@ -1015,29 +1036,69 @@ class Truth(unittest.TestCase):
         for told, want in ((["main:Catalog.А"], ([], [])), (["main:Catalog.А.Form.Б", "main:Configuration"], ([], [])), (["ext:Catalog.А"], ([a], ["ext:Catalog.А"])), (["main:Catalog.А", "main:Catalog.В"], ([], ["main:Catalog.В"])), (["main:Catalog.А", "", "main:Catalog.А.", "main:Catalog.А.Form."], ([], ["", "main:Catalog.А.", "main:Catalog.А.Form."])), ([], ([a], [])),
                            (["main:Catalog.А", "main:Catalog.А.Form.В"], ([], ["main:Catalog.А.Form.В"])), (["main:Configuration"], ([a], [])), (["main:Catalog.А.Module.Object"], ([a], [])), (["main:Catalog.А", "main:Catalog.А"], ([], ["main:Catalog.А"]))):
             with self.subTest(told):
-                self.assertEqual(writes.named(told, "main", {a}, {a, b}, "<Form>Б</Form>")[1:], want)
+                self.assertEqual(writes.named(told, "main", {a}, {a, b}, {"Form", "Б"})[1:], want)
         for told, want in ((["main:Catalog.А", "main:Catalog.А.Module.Object"], ([], [])), (["main:Catalog.А"], (["main:Catalog.А.Module.Object"], [])), (["main:Catalog.А", "main:Catalog.А.Form.Б"], (["main:Catalog.А.Module.Object"], ["main:Catalog.А.Form.Б"]))):
             with self.subTest(told, exact=True):
-                self.assertEqual(writes.named(told, "main", {a}, {a, b}, "<Form>Б</Form>", ["Catalog.А", "Catalog.А.Module.Object"])[1:], want)
+                self.assertEqual(writes.named(told, "main", {a}, {a, b}, {"Form", "Б"}, ["Catalog.А", "Catalog.А.Module.Object"])[1:], want)
+        words = writes.touched([], {}, {"src/Catalogs/А/Templates/Макет.xml": '<x><Form>Б</Form><Attribute name="Поле"/></x>'.encode(), "src/Catalogs/А/Ext/ObjectModule.bsl": "Процедура Новый()\nКонецПроцедуры".encode()})
         for z, want in (("Form.Б", True), ("Form.В", False), ("Form.Бб", False), ("Attribute.Поле", True), ("Module.Manager", True), ("Module.Object.Method.Новый", True), ("Module.Object.Method.Нов", False), ("Form.Б.Event.OnOpen", True), ("Template.Макет", True), ("Template.Маке", False)):    # часть, которой в изменённых файлах нет ни до записи, ни после
-            self.assertEqual(writes.present(f"main:Catalog.А.{z}", 'src/Catalogs/А/Templates/Макет.xml\n<Form>Б</Form><Attribute name="Поле"/>\nПроцедура Новый()'), want, z)
+            self.assertEqual(writes.present(f"main:Catalog.А.{z}", words), want, z)
         self.assertEqual({s.op for s in writes.SCEN if s.told == ["Configuration"]}, {"subsystemOrder.set", "panels.set", "homePage.set"}, "эти операции меняют файлы, у которых нет своего адреса")
 
     def test_reply_repeats_its_plan(self) -> None:
-        """Ответ на исполнение - то же, что обещал план. Поле, которого у одного из них нет, не сравнивается."""
-        plan = {"ok": True, "at": "main:Catalog.А", "rev": "р", "changed": [{"at": "main:Catalog.А"}], "data": {"mode": "preview", "validated": True, "executable": True, "operationCount": 1, "effects": 1, "planHash": "х", "borrowing": [1], "executionToken": "т"}}
+        """Ответ на исполнение - то же, что обещал план. Поле, которого у одного из них нет, не сравнивается, как и поле, о котором сканер не знает."""
+        rows = {"changed": {"at": "main:Catalog.А", "event": "modified"}, "borrowing": {"index": 0, "at": "ext:Catalog.А", "from": "main:Catalog.А", "parentUuid": "и", "created": True}}
+        self.assertEqual({k: set(v) for k, v in rows.items()}, {k: ROWS[k] for k in rows})
+        plan = {"ok": True, "at": "main:Catalog.А", "rev": "р", "changed": [rows["changed"]], "data": {"mode": "preview", "validated": True, "executable": True, "operationCount": 1, "effects": 1, "planHash": "х", "borrowing": [rows["borrowing"]], "executionToken": "т"}}
         done = {**plan, "data": {**{k: v for k, v in plan["data"].items() if k != "executionToken"}, "mode": "published"}}
+        put = lambda r, k, v: {**r, k: v} if k in r else {**r, "data": {**r["data"], k: v}}  # noqa: E731
         other = {"at": "main:Catalog.Б", "rev": "с", "changed": [{"at": "main:Catalog.Б"}], "mode": "preview", "validated": False, "executable": None, "operationCount": 2, "planHash": "ц", "borrowing": []}
-        cases = [("верный", done, "pass")]
+        cases = [("верный", plan, done, "pass"), ("новое поле ответа", {**plan, "новое": 1}, {**done, "новое": 2}, "pass"), ("новое поле данных", put(plan, "новое", 1), put(done, "новое", 2), "pass")]
         for k, v in other.items():
-            cases += [(k, {**done, k: v} if k in done else {**done, "data": {**done["data"], k: v}}, "fail"), (f"без {k}", {**{x: y for x, y in done.items() if x != k}, "data": {x: y for x, y in done["data"].items() if x not in (k, *(["effects"] if k == "changed" else []))}}, "pass")]
-        for name, reply, want in cases:
+            cases += [(k, plan, put(done, k, v), "fail"), (f"без {k}", plan, {**{x: y for x, y in done.items() if x != k}, "data": {x: y for x, y in done["data"].items() if x not in (k, *(["effects"] if k == "changed" else []))}}, "pass")]
+        for k, row in rows.items():
+            cases += [(f"{k}: {x}", plan, put(done, k, [{**row, x: not v if isinstance(v, bool) else f"{v}Х"}]), "fail") for x, v in row.items()]
+            cases += [(f"{k}: новое поле", put(plan, k, [{**row, "новое": 1}]), put(done, k, [{**row, "новое": 2}]), "pass"), (f"{k}: ещё строка", plan, put(done, k, [row, {**row, "at": "main:Catalog.В"}]), "fail")]
+        for name, first, reply, want in cases:
             with self.subTest(name):
                 lab, b = Lab([]), bench.Bench.__new__(bench.Bench)
-                b.server = lab.s = mock.Mock(call=lambda tool, args, *_, r=reply: plan if "ops" in args else r, gone=set())
+                b.server = lab.s = mock.Mock(call=lambda tool, args, *_, p=first, r=reply: p if "ops" in args else r, gone=set())
                 b.run(lab, b.plan(lab, "main:Catalog.А", {"op": "x"})[1])
                 reads.heads(lab)
                 self.assertEqual({c["id"]: c["status"] for c in lab.checks}["apply.counts"], want)
+
+    def test_answer_against_itself(self) -> None:
+        """ok и isError говорят об одном. Отказ с результатом - сбой, кроме поиска по символам. Новое поле отказа, задание и подсказки - не результат."""
+        view, find, ops = {"at": "main:Catalog"}, {"query": "x", "role": "calls"}, {"at": "main:Catalog.А", "ops": [{"op": "x"}]}
+        row, no = [{"at": "main:Catalog.А"}], {"ok": False, "summary": "нет", "_bad": True}
+        for tool, args, r, want in (("view", view, no, "pass"), ("view", view, {**no, "_bad": False}, "fail"), ("dependencies.install", {}, {"ok": True, "_bad": True}, "fail"), ("dependencies.install", {}, {"ok": True, "_bad": False}, "pass"),
+                                    *(("resolve", {"paths": ["x"]}, {**no, "data": {k: row}}, "fail") for k in ("items", "matches", "changes", "chunks", "branches", "validators", "sections", "components")), ("resolve", {"paths": ["x"]}, {**no, "data": {"items": []}}, "pass"),
+                                    ("search", {"query": "x"}, {**no, "data": {"matches": row}}, "fail"), ("search", find, {**no, "data": {"matches": row}}, "pass"), ("search", find, {**no, "_bad": False}, "fail"),
+                                    ("view", view, {**no, "data": {"task": {"taskId": "т"}}}, "pass"), ("view", view, {**no, "data": {"similar": row, "limits": row, "diagnostics": row}, "next": row}, "pass"),
+                                    ("apply", ops, no, "pass"), ("apply", ops, {**no, "changed": row}, "fail"), ("apply", ops, {**no, "changed": []}, "pass"), ("apply", ops, {**no, "data": {"executionToken": "т"}}, "fail"), ("apply", ops, {"ok": True, "_bad": True}, "fail")):
+            lab = Lab([])
+            lab.heads = {"view": "", "apply ": ""}    # остальные ответы верны
+            lab.s = mock.Mock(call=lambda *_, r=r: r)
+            lab.call(tool, args)
+            reads.heads(lab)
+            with self.subTest(tool=tool, args=args, r=r):
+                got = {c["id"]: c["status"] for c in lab.checks}
+                self.assertEqual((got["apply.counts"], got["view.heads"]), (want, "pass") if tool == "apply" else ("pass", want))
+
+    def test_neighbour_where_nothing_changed(self) -> None:
+        """changed называет часть того же объекта, в которой всё прежнее, - адрес чужой. Часть, которую запись изменила попутно, названа верно."""
+        path, form = "Catalogs/Контрагенты.xml", "Catalogs/Контрагенты/Forms/ФормаВыбора/Ext/Form.xml"
+        old = (REFERENCE / "main" / path).read_bytes()
+        gone = old.replace("<Form>ФормаЭлемента</Form>".encode(), b"").replace("Catalog.Контрагенты.Form.ФормаЭлемента<".encode(), b"<")
+        self.assertIn("<Form>ФормаВыбора</Form>".encode(), gone)
+        renamed, other = gone.replace("<Name>ИНН</Name>".encode(), "<Name>Код2</Name>".encode()), gone.replace("<Form>ФормаВыбора</Form>".encode(), "<Form>Иная</Form>".encode())
+        do = [("Catalog.Контрагенты.Form.ФормаЭлемента", "form.remove", {})]
+        for part, now, want in (("Form.ФормаЭлемента", {path: gone}, True), ("Form.ФормаВыбора", {path: gone}, False), ("Attribute.ИНН", {path: gone}, False), ("Attribute.ИНН", {path: renamed}, True), ("Attribute.Код2", {path: renamed}, True), ("Form.ФормаВыбора", {path: other}, True),
+                                ("Form.ФормаВыбора", {path: gone, form: b"<Form/>"}, True)):
+            told = ["main:Catalog.Контрагенты", f"main:Catalog.Контрагенты.{part}"]
+            with self.subTest(part, now=len(now)):
+                self.assertEqual(writes.named(told, "main", set(now), {path, form}, writes.touched(do, {path: old, form: b"<Form/>"} if form not in now else {path: old, form: b"<Form><a/></Form>"}, now))[2], [] if want else told[1:])
+        self.assertIn("ИНН", writes.touched([("Catalog.Контрагенты.Attribute.ИНН", "attribute.move", {})], {path: old}, {path: old}), "порядок строк в сравнение не входит, но операция часть назвала")
 
     def test_counts_of_a_written_answer(self) -> None:
         ops, rows = [{"op": "x"}], [{"at": "main:Catalog.А"}, {"at": "main:Catalog.Б"}]
@@ -1115,13 +1176,14 @@ class Truth(unittest.TestCase):
     def test_plan_lost_with_its_daemon(self) -> None:
         """Новый демон не знает токена: план строится заново один раз. Токен, которого не знают и сразу после плана или не узнал тот же демон, - ошибка программы."""
         for name, times, alive, second, want in (("один раз", 1, False, None, (True, False, 1)), ("всегда", 9, False, None, (False, False, 1)), ("новый план отвергнут", 1, False, {"ok": False, "summary": "already satisfied"}, (False, True, 1)), ("ни разу", 0, False, None, (True, False, 0)),
-                                                 ("демон жив", 1, True, None, (False, False, 0))):
+                                                 ("демон жив", 1, True, None, (False, False, 0)), ("ушёл сразу после плана", 1, "потом", None, (True, False, 1))):
             for how in ("run", "diff"):
                 left, plans = [times], []
 
                 def answer(tool: str, args: dict, known: set[str]) -> dict | None:
                     if "ops" in args:
                         plans.append(args)
+                        b.server.gone |= {9} if alive == "потом" and len(plans) == 1 else set()
                         return second if len(plans) > 1 else None
                     if left[0]:
                         left[0] -= 1
@@ -1218,12 +1280,12 @@ class Truth(unittest.TestCase):
         """Числа верны на каждой странице, а страница незнакомого вида - сбой своей проверки: остальные выполняются."""
         rows = [{"at": f"main:Catalog.{x}"} for x in ("Б", "А", "Склады", "Ю")]
         for name, more, cursor, heads in (("верно", {}, "pass", "pass"), ("без чисел", {"total": None, "offset": None}, "pass", "pass"), ("total", {"total": 5}, "pass", "fail"), ("offset", {"offset": 0}, "pass", "fail"), ("пустая", {"items": []}, "fail", "fail"),
-                                          ("не список", {"items": {"0": rows[2]}}, "fail", "fail"), ("не строки", {"items": ["x", 1]}, "fail", "pass"), ("данные списком", rows, "fail", "fail")):
+                                          ("другой заголовок", {"items": [{**rows[2], "title": "x"}, rows[3]]}, "fail", "pass"), ("не список", {"items": {"0": rows[2]}}, "fail", "fail"), ("не строки", {"items": ["x", 1]}, "fail", "pass"), ("данные списком", rows, "fail", "fail")):
             def call(tool: str, args: dict, timeout: float) -> dict:
                 at = args.get("offset", 2 if args.get("from") == "ск" else 4 if "from" in args else int(args["cursor"]) if str(args.get("cursor")).isdigit() else 0)
                 if tool != "view" or args.get("at") != "main:Catalog" or args.get("cursor") == "неверный" or args.get("limit") == 500 or {"from", "offset"} <= args.keys():
                     return {"ok": False, "summary": "bad"}
-                d: Any = {"at": "main:Catalog", "kind": "Catalog", "title": "Catalog", "items": rows[at:at + args.get("limit", 50)], "total": 4, "offset": at}
+                d: Any = {"at": "main:Catalog", "kind": "Catalog", "title": "Catalog", "items": [{**x, "новое": time.perf_counter_ns()} for x in rows[at:at + args.get("limit", 50)]], "total": 4, "offset": at}
                 if "cursor" in args:
                     d = {k: v for k, v in {**d, **more}.items() if v is not None} if isinstance(more, dict) else more
                 return {"ok": True, "data": d} | ({"cursor": str(at + 2)} if "limit" in args and at + 2 < 4 and "offset" not in args else {})
@@ -1233,7 +1295,24 @@ class Truth(unittest.TestCase):
             reads.heads(lab)
             got = {c["id"]: c["status"] for c in lab.checks}
             with self.subTest(name):
-                self.assertEqual([got.get(x) for x in ("view.from", "view.from.none", "view.cursor", "view.heads", "scanner.crash.protocol")], ["pass", "pass", cursor, heads, None])
+                self.assertEqual([got.get(x) for x in ("view.offset.3", "view.offset.0", "view.from", "view.from.none", "view.cursor", "view.heads", "scanner.crash.protocol")], ["pass"] * 4 + [cursor, heads, None])
+
+    def test_diagnostics_page_by_page(self) -> None:
+        """Диагностики по одной те же, что все сразу. Новое поле у каждой страницы может быть своим, известное - нет."""
+        for name, change, want in (("верно", {}, "pass"), ("новое поле", {"новое": 1}, "pass"), ("другое место", {"metadataPath": "Catalog.Б"}, "fail")):
+            def answer(tool: str, args: dict, known: set[str], change: dict = change) -> dict | None:
+                if tool != "check":
+                    return None
+                at, one, rows = int(args.get("cursor", 0)), args["limit"] == 1, [{"code": "x", "message": f"нет {x}", "metadataPath": "Document.А"} for x in ("НетРегистра", "НетТакого")]
+                return {"ok": True, "data": {"diagnostics": [{**x, **change} for x in rows[at:at + 1]] if one else rows}} | ({"cursor": "1"} if one and not at else {})
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                lab, b = self.bench("", answer)
+                b.ws, b.back, path = Path(tmp), lambda: None, "Documents/ЗаказПокупателя.xml"
+                (b.ws / "src/Documents").mkdir(parents=True)
+                (b.ws / "src" / path).write_bytes((REFERENCE / "main" / path).read_bytes())
+                params.service(lab, b)
+                got = {c["id"]: c["status"] for c in lab.checks}
+                self.assertEqual((got["check.limit"], got["check.cursor"]), (want, want))
 
     def test_lines_and_operations_of_a_card(self) -> None:
         at = "main:CommonModule.Цены.Body"
@@ -1350,8 +1429,8 @@ class Answers(unittest.TestCase):
         d.of = self.main.of
         return d
 
-    def ask(self, *steps: tuple) -> tuple[dict[str, str], set[str]]:
-        """Результаты проверок и вызовы, на которые был ответ. Сервер отдаёт записанное страницами."""
+    def ask(self, *steps: tuple, turn: Callable[[dict, dict], dict] = lambda args, r: r) -> tuple[dict[str, str], set[str]]:
+        """Результаты проверок и вызовы, на которые был ответ. Сервер отдаёт записанное страницами, turn меняет каждый ответ."""
         lab, used = Lab([]), set()
 
         def call(tool: str, args: dict, timeout: float) -> dict:
@@ -1366,7 +1445,7 @@ class Answers(unittest.TestCase):
                 if at + size < len(self.answers[key]["data"][rows]):
                     r["cursor"], r["page"] = str(at + size), {"stoppedBy": "limit"}
                     r["data"] |= {"fileCoverage": {**r["data"]["fileCoverage"], "complete": False}} if "fileCoverage" in r["data"] else {"truncated": True} if tool == "diff" else {}
-            return self.heard(r) if self.asked is not None else r
+            return self.heard(r) if self.asked is not None else turn(args, r)
         lab.s = mock.Mock(call=call, gone=set())
         for f, *args in steps:
             lab.safe(f.__name__, f, lab, *args)
@@ -1374,7 +1453,7 @@ class Answers(unittest.TestCase):
         return {c["id"]: c["status"] for c in lab.checks}, used
 
     def spots(self, answer: dict) -> Iterator[tuple[str, dict]]:
-        """Все порчи ответа по одной: каждое поле, лишняя строка, повтор, пропажа, чужой набор, порядок."""
+        """Все порчи ответа по одной: признак успеха, каждое поле, лишняя строка, повтор, пропажа, чужой набор, порядок."""
         def turn(v: Any) -> Any:
             if isinstance(v, str) and re.match("(main|ext):", v):
                 return ("ext:" if v[0] == "m" else "main:") + v.split(":", 1)[1]
@@ -1407,12 +1486,55 @@ class Answers(unittest.TestCase):
                         yield f"{at}[] чужой набор", lambda o, k=k: [y.update(at=turn(y["at"])) for y in o[k] if y.get("at")], []
                     if x != x[::-1]:
                         yield f"{at}[] порядок", lambda o, k=k: o[k].reverse(), []
+        yield "ok: false", {**answer, "ok": False, "_bad": True}
+        yield "isError: true", {**answer, "_bad": True}
         for name, spoil, where in go({k: x for k, x in answer.items() if k not in ("ok", "summary", "_text")}, ""):
             o = bad = copy.deepcopy(answer)
             for k in where:
                 o = o[k]
             spoil(o)
             yield name.removeprefix("."), bad
+
+    def test_each_answer_has_its_own_new_field(self) -> None:
+        """Новое поле на каждом уровне, и в каждом ответе своё: время, номер вызова. Это не сбой. Известное поле, другое на короткой странице, - сбой."""
+        def fresh(args: dict, r: dict) -> dict:
+            n = next(count)
+            go = lambda v: {**{k: go(x) for k, x in v.items()}, "новое": n, "added": n} if isinstance(v, dict) else [go(x) for x in v] if isinstance(v, list) else v  # noqa: E731
+            return go(r)
+
+        def other(field: str) -> Any:
+            return lambda args, r: {**r, "data": {k: [{**x, **({field: "иное"} if field in x else {})} for x in v] if k in ("matches", "changes") else v for k, v in r["data"].items()}} if args.get("limit", 50) < 50 else r
+        count, steps = itertools.count(), self.steps()
+        with mock.patch.object(finds, "TEXTS", [("Возврат", {})]):
+            for step in steps:
+                with self.subTest(step[0].__name__):
+                    self.assertEqual(self.ask(step, turn=fresh)[0], self.ask(step)[0])
+            for step, field, want in ((next(s for s in steps if s[0] is params.paging), "scope", {"search.limit"}), (next(s for s in steps if s[0] is params.paging), "left", {"diff.limit"}), (next(s for s in steps if s[0] is finds.diffs), "right", {"diff.pages"})):
+                with self.subTest(field):
+                    good, got = self.ask(step)[0], self.ask(step, turn=other(field))[0]
+                    self.assertEqual({i for i, s in good.items() if s == "pass" and got[i] != "pass"}, want)
+
+    def test_new_difference_of_two_cards(self) -> None:
+        """Сравнение показало и новое поле карточек, а значение в нём у каждого ответа своё. Стороны сверяются только у известных."""
+        step = next(s for s in self.steps() if s[0] is finds.diffs)
+        good, sides = self.ask(step)[0], [k for k in self.answers if k in ('view {"at": "main:Catalog.Контрагенты"}', 'view {"at": "main:Catalog.Склады"}')]
+        self.assertEqual((good["diff.props"], len(sides)), ("pass", 2))
+        for path, want in (("/новое", "pass"), ("/props/новое", "pass"), ("/branches/0/новое", "pass"), ("/title", "fail")):
+            keep, self.answers = self.answers, copy.deepcopy(self.answers)
+            for n, k in enumerate(sides):
+                *up, last = path[1:].split("/")
+                functools.reduce(lambda o, x: o[int(x) if x.isdigit() else x], up, self.answers[k]["data"])[last] = n
+            rows = next(v for k, v in self.answers.items() if k.startswith("diff ") and "Склады" in k)["data"]["changes"]
+            rows[:] = [x for x in rows if x["path"] != path] + [{"path": path, "left": "а", "right": "б"}]
+            with self.subTest(path):
+                self.assertEqual(self.ask(step)[0]["diff.props"], want)
+            self.answers = keep
+
+    def test_only_known_fields_are_compared(self) -> None:
+        for key, names in ROWS.items():
+            for x in names:
+                with self.subTest(key, field=x):
+                    self.assertEqual(plain(key, [{x: {x: 1, "новое": 2}, "new": 3}]), [{x: {x: 1}}])
 
     def test_refused_list(self) -> None:
         """Список полный, но ответ - отказ."""
@@ -1462,7 +1584,8 @@ class Answers(unittest.TestCase):
                 self.assertEqual(reads.twigs(item, a, b), want)
 
     # Имена полей, которых в answers.json нет, но они есть в полной записи ответов unica 0.18.0: справка, задания, движки, словарь запуска, схема операций, граф вызовов.
-    RECORDED = ("anyOf argsSchema arguments borrowing callGraph component components const contract detailCode digits documentId effect enum execution fraction fractions hits inputSchema item maximum minimum next operations pattern result sections sign sourceSets task taskId tool tools")
+    RECORDED = ("Indexing TypeReductionMode UseInTotals addressingDimension anyOf argsSchema arguments borrowing callGraph color component components const contract created denyIncompleteValues detailCode digits "
+                "documentId effect enum execution fraction fractions hits incomplete index inputSchema item mainFilter master maximum methods minimum next operations parentUuid pattern rest result sections sign sourceSets task taskId template tool tools")
     # Нет и там: тип «любой справочник» версия 0.18.0 не показывает (#3805), typeName взято из исходника. Остальное - протокол MCP.
     SOURCE = "typeName error isError method serverInfo structuredContent"
     # Не поля ответов: параметры вызова, строки эталона, свои записи сканера и слова, которые ищут в тексте.
@@ -1480,7 +1603,7 @@ class Answers(unittest.TestCase):
         with mock.patch.object(finds, "TEXTS", [("Возврат", {})]):
             for step in self.steps():
                 self.ask(step)
-        names |= {x for x in self.asked if isinstance(x, str)}
+        names |= {x for x in self.asked if isinstance(x, str)} | set(FOUND) | set().union(*ROWS.values()) - FOLDER.keys()
 
         def walk(v: Any) -> None:
             there.update(k.lower() for k in (v if isinstance(v, dict) else ()))

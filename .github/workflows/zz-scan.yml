@@ -75,6 +75,7 @@ jobs:
           - { base: none, list: 'token_once:0 token_always:1 daemon_dies:1' }
           - { base: none, list: 'token_alive:1 wrote_lost:1 told_empty:1 told_part:1 field_empty:1' }
           - { base: none, list: 'exec_count:1 exec_mode:1 exec_plan:1 exec_at:1 exec_changed:1 plan_invalid:1 support:1' }
+          - { base: none, list: 'bad_flag:1 refused:1 changed_new:0' }
           - { base: sweep, list: 'late:3' }
     runs-on: ubuntu-latest
     timeout-minutes: 45
