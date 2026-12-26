@@ -119,10 +119,13 @@ def outside(lab: Lab, b: Bench) -> None:
     c, token = b.plan(lab, "main:Catalog.Склады", {"op": "props.set", "args": {"values": {"CodeLength": 12}}})
     first = b.run(lab, token)
     x = b.run(lab, b.token, again=False)
-    lab.add("outside.twice", "Повтор исполненного токена не выдан за новую запись", first.ok and (x.says("(?i)token|plan|repeat|already|токен|план") or x.ok and bool(re.search("(?i)repeat|already|replay", str(x.r)))), tool="apply", param="executionToken", area="write", sev="minor", cause="token-repeat", call=x, expected="отказ либо признак повтора")
+    lab.add("outside.twice", "Повтор исполненного токена не выдан за новую запись", first.ok and (x.says("(?i)token|plan|repeat|already|токен|план") or x.ok and bool(AGAIN.search(json.dumps(x.r, ensure_ascii=False)))), tool="apply", param="executionToken", area="write", sev="minor", cause="token-repeat", call=x, expected="отказ либо признак повтора")
     b.back()
 
 
+# В удачном ответе сказано о повторе: признак с таким именем не пуст и не ложен, так назван mode либо об этом есть слова
+AGAIN = re.compile(r'''(?i)"\w*(replay|already|repeat)\w*": (?!false|null|0\b|""|\[\]|\{\})|"mode": "\w*(replay|already|repeat)|'''
+                   r'''"(?=[^"]*(token|plan|applied|executed|published|used))[^"]*(replay|already|repeat)[^"]*"(?!:)''')
 NEXT_TOOLS = ("view", "search", "check", "diff", "resolve", "docs")
 
 

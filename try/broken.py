@@ -23,7 +23,9 @@ CATCH = {
     "page_empty": r"view\.(cursor|heads)", "page_total": r"view\.heads", "page_shape": r"view\.(cursor|heads)", "token_always": r"write\..+\.exec", "late": "", "token_once": "",
     "token_alive": r"write\..+\.exec", "wrote_lost": r"write\..+\.exec", **dict.fromkeys(("exec_count", "exec_mode", "exec_plan", "exec_at", "exec_changed", "plan_invalid"), r"apply\.counts"), "told_empty": r"write\..+\.told", "told_part": r"write\..+\.told",
     "field_empty": "", "support": r"node\..+", "daemon_dies": r"server\.daemon", "none": "", "sweep": "",
-    "bad_flag": r"view\.heads", "refused": r"view\.heads", "changed_new": "", "fixed": "", "replayed": ""}
+    "bad_flag": r"view\.heads", "refused": r"view\.heads", "changed_new": "", "fixed": "", "replayed": "", "warned": "", "match_lost": r"search\.names\.q\.оговор"}
+# места, где операции записи оставляют битые ссылки (#3806)
+LEFT = "ФормаДокумента, ПоКонтрагенту, ЗадачаИсполнителя, ВсеТипы, НетТакого"
 new = {"новое": "x"}    # лишнее поле: повтор строки от этого не перестаёт быть повтором
 seen: dict = {}
 
@@ -110,6 +112,10 @@ def hurt(name: str, tool: str, args: dict, r: dict) -> None:
                 d.update(mode="alreadyApplied", replayed=True, effects=0)
                 r.pop("changed", None)
             seen["spent"].add(args["executionToken"])
+        if name == "warned" and "ops" in args:    # верный ответ: план называет каждое место, где останется битая ссылка
+            r["warnings"] = [*(r.get("warnings") or []), f"останутся ссылки: {LEFT}"]
+    if name == "match_lost" and tool == "search" and "match" in args and d.get("matches"):    # отбор только по имени не сработал: есть строка, найденная по пути
+        d["matches"][-1]["reason"] = "address"
     if name == "fixed":
         whole(d)
         if tool == "resolve" and "paths" in args:
@@ -229,8 +235,8 @@ def main(name: str, want: int) -> int:
         return code if re.search(r"mutationCapability.*пусто", said) else 9
     if name == "changed_new":
         return code if seen.get(name, 0) > 100 else 9
-    if name in ("fixed", "replayed"):    # исправленная ошибка: проверка позеленела, остановок нет
-        good = ("resolve.file.Roles/Менеджер/Ext/Rights.xml",) if name == "fixed" else ("outside.twice",)
+    if name in ("fixed", "replayed", "warned"):    # исправленная ошибка: проверка позеленела, остановок нет
+        good = {"fixed": ("resolve.file.Roles/Менеджер/Ext/Rights.xml",), "replayed": ("outside.twice",), "warned": ("write.attribute.set.2.whole", "write.attribute.remove.2", "write.dimension.set.2.whole", "write.enumValue.remove.2")}[name]
         return code if not fell and seen.get(name, 1) and all(was[i]["status"] == "fail" and now[i]["status"] == "pass" for i in good) else 9
     if name == "late":
         return code if {now[i]["cause"] for i in fell} == {"no-answer"} and any(i.endswith(".only") for i in fell) and any(i.endswith(".seen") for i in fell) else 9

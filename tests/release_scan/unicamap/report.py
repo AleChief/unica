@@ -248,10 +248,10 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
     changed = {(s["tool"], s["param"]) for s in schema if s["bad"] and "param" in s}
 
     torn = {c.get("unit") for c in b.values() if c["cause"] == "no-answer"}    # шаг сорвался, и до остальных его проверок дело не дошло
-    live = {(c.get("tool"), c.get("param")) for c in b.values() if c["status"] != "skip"}
+    live = {(c.get("tool"), c.get("param")) for c in b.values() if c["status"] == "pass"}
 
     def moot(i: str, c: dict[str, Any]) -> bool:
-        """Проверять стало нечего: запись не оставила битой ссылки, которую должен был заметить check, либо у параметра появилась своя проверка."""
+        """Проверять стало нечего: запись не оставила битой ссылки, которую должен был заметить check, либо у параметра теперь проходит своя проверка."""
         return i.endswith(".check") and b.get(f"{i.removesuffix('check')}whole", {}).get("status") == "pass" or i.startswith("param.") and (c.get("tool"), c.get("param")) in live
 
     def gone(i: str, c: dict[str, Any]) -> bool:

@@ -83,7 +83,7 @@ def sabotage(lab: Lab, b: Bench) -> None:
 
 def uncovered(lab: Lab) -> None:
     """Каждый параметр: его действие видно в файлах после записи либо отмечено, что проверки нет."""
-    have = {(c["tool"], c["param"]) for c in lab.checks if c["status"] != "skip"}
+    have = {(c["tool"], c["param"]) for c in lab.checks if c["status"] == "pass"}
     skipped = {(c["tool"], c["param"]) for c in lab.checks}
     for unit, u in lab.schema.items():
         for p in u["fields"]:
