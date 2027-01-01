@@ -1,0 +1,14 @@
+name: svc
+on:
+  push:
+    branches: [ci/merge-3787]
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo test --locked -p unica-domain -p unica-daemon -- call_graph view_tool common_command
+      - run: cargo clippy --locked -p unica-domain -p unica-daemon --all-targets -- -D warnings
